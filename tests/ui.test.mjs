@@ -24,7 +24,9 @@ const fake = () => {
     live_shortcut: "Ctrl+Alt+L", live_system_audio: true, auto_update: true,
     actions_enabled: true, always_allow: ["press_keys"], commands: [], browser_profiles: { chrome: "projects" },
     claude_config_dir: "", codex_home: "", setup_done: true,
+    phone_link: true, phone_relay: "https://ntfy.sh", phone_page: "https://kedhareswer.github.io/Agent-desk/remote/",
   };
+  let phones = [];
   const view = (s) => ({ ...s, describe: s.when.kind === "once" ? `once, ${s.when.date} ${s.when.time}` : `at ${s.when.time}`, next: s.paused ? "" : "soon", last: "" });
   let schedules = [{ id: 1, name: "Morning brief", prompt: "Open my calendar and summarise today", paused: false, last_run: null, created: 0,
     when: { kind: "repeat", time: "09:00", days: [0, 1, 2, 3, 4] }, describe: "every weekday at 09:00", next: "Fri 20 Nov, 09:00", last: "" }];
@@ -45,7 +47,7 @@ const fake = () => {
         if (cmd === "status") return { provider: settings.provider, cli_found: window.__fake.cliFound, detail: window.__fake.cliFound ? "C:/claude.exe" : "The `claude` command was not found.", hook_supported: true, voice_model_ready: true };
         if (cmd === "setup_info") return {
           provider: settings.provider, hook_supported: true, downloading: null, download_pct: 0,
-          claude: { found: true, path: "C:/Users/sam/.local/bin/claude.exe", version: "2.1.327 (Claude Code)", signed_in: true, account: "sam@example.com", plan: "max", config_dir: "C:/Users/sam/.claude", sign_in_command: "claude auth login", problem: "" },
+          claude: { found: window.__fake.cliFound, path: "C:/Users/sam/.local/bin/claude.exe", version: "2.1.327 (Claude Code)", signed_in: window.__fake.cliFound, account: "sam@example.com", plan: "max", config_dir: "C:/Users/sam/.claude", sign_in_command: "claude auth login", problem: window.__fake.cliFound ? "" : "The claude command was not found." },
           codex: { found: true, path: "C:/codex.exe", version: "codex-cli 0.170.0", signed_in: false, account: "Not logged in", plan: "", config_dir: "C:/Users/sam/.codex", sign_in_command: "codex login", problem: "Not signed in." },
           speech: [
             { id: "tiny.en", label: "Tiny, English (fastest)", size_mb: 77, downloaded: false, partial: 0 },
@@ -59,12 +61,21 @@ const fake = () => {
         if (cmd === "take_recovery") return window.__fake.recovery || null;
         if (cmd === "resume_task") { turn += 1; return turn; }
         if (cmd === "list_schedules") return schedules;
+        if (cmd === "phone_info") return { devices: phones, pairing: false };
+        if (cmd === "phone_pair_start") return { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><rect x="20" y="20" width="60" height="60"/><rect x="120" y="20" width="60" height="60"/><rect x="20" y="120" width="60" height="60"/></svg>', url: "https://x/#y", seconds: 600 };
+        if (cmd === "phone_pair_answer") { if (args.allow) phones = [{ id: "ab12", name: "Pixel 8", added: 0 }]; return null; }
+        if (cmd === "phone_unlink") { phones = phones.filter((p) => p.id !== args.id); return { devices: phones, pairing: false }; }
         if (cmd === "save_schedule") {
           const item = { ...args.schedule, id: args.schedule.id || schedules.length + 1 };
           schedules = schedules.filter((x) => x.id !== item.id).concat([view(item)]).sort((a, b) => a.id - b.id);
           return schedules;
         }
         if (cmd === "delete_schedule") return (schedules = schedules.filter((x) => x.id !== args.id));
+        if (cmd === "save_sequence") return { ...settings, sequences: [{ name: args.name, steps: args.steps, inputs: { app: "Teams" } }] };
+        if (cmd === "teams_draft") {
+          if (window.__fake.failDraft) throw window.__fake.failDraft;
+          return "Draft verified in Teams.";
+        }
         if (cmd === "ask") {
           if (window.__fake.failAsk) throw window.__fake.failAsk;
           turn += 1;
@@ -691,6 +702,23 @@ assert.ok(await page.isHidden("#copy-signin"), "no sign-in command needed when s
 await page.waitForFunction(() => document.querySelectorAll("#setup-model option").length === 3);
 assert.equal(await page.inputValue("#setup-model"), "haiku");
 assert.match(await page.textContent("#model-desc"), /Now: claude-haiku-5-5/);
+assert.equal(await page.textContent("#setup-progress"), "Step 1 of 3");
+assert.match(await page.textContent('[data-setup-page="0"]'), /AI answers/);
+// Codex: not signed in, so the sign-in command is offered for copying.
+await page.selectOption("#setup-provider", "codex");
+assert.equal(await page.getAttribute("#check-account", "data-ok"), "no");
+await page.click("#copy-signin");
+assert.deepEqual((await calls("copy_text")).at(-1), { text: "codex login" });
+await page.waitForFunction(() => document.querySelectorAll("#setup-model option").length === 3);
+assert.equal(await page.textContent("#setup-model option"), "Your Codex default");
+await page.selectOption("#setup-model", "gpt-6.2-sol");
+// Back to Claude, choose Sonnet and a separate sign-in folder.
+await page.selectOption("#setup-provider", "claude");
+await page.selectOption("#setup-model", "sonnet");
+await page.fill("#setup-account", "D:\\claude-work");
+await page.click("#setup-next");
+assert.equal(await page.textContent("#setup-progress"), "Step 2 of 3");
+assert.ok(await page.isHidden('[data-setup-page="0"]'));
 // Speech models: downloaded, paused part-way, not yet.
 assert.equal(await page.textContent('.speech-row[data-model="base.en"] .state'), "Downloaded");
 assert.equal(await page.textContent('.speech-row[data-model="small.en"] .state'), "Resume (40%)");
@@ -702,19 +730,15 @@ assert.equal(await page.evaluate(() => document.querySelector('.speech-row[data-
 await snap("14-setup");
 await emit("speech-progress", { model: "tiny.en", pct: 100, done: true, error: "" });
 assert.equal(await page.textContent('.speech-row[data-model="tiny.en"] .state'), "Downloaded");
-// Codex: not signed in, so the sign-in command is offered for copying.
-await page.selectOption("#setup-provider", "codex");
-assert.equal(await page.getAttribute("#check-account", "data-ok"), "no");
-await page.click("#copy-signin");
-assert.deepEqual((await calls("copy_text")).at(-1), { text: "codex login" });
-await page.waitForFunction(() => document.querySelectorAll("#setup-model option").length === 3);
-assert.equal(await page.textContent("#setup-model option"), "Your Codex default");
-await page.selectOption("#setup-model", "gpt-6.2-sol");
-// Back to Claude, pick Sonnet, a separate account folder and the tiny voice.
-await page.selectOption("#setup-provider", "claude");
-await page.selectOption("#setup-model", "sonnet");
-await page.fill("#setup-account", "D:\\claude-work");
+// Pick the tiny speech model.
 await page.check('.speech-row[data-model="tiny.en"] input');
+await page.click("#setup-next");
+assert.equal(await page.textContent("#setup-progress"), "Step 3 of 3");
+assert.match(await page.textContent('[data-setup-page="2"]'), /Share a screenshot with AI requests/);
+assert.equal(await page.textContent("#setup-done"), "Finish setup");
+await page.click("#setup-back");
+assert.equal(await page.textContent("#setup-progress"), "Step 2 of 3");
+await page.click("#setup-next");
 await page.click("#setup-done");
 await page.waitForSelector("#setup", { state: "hidden" });
 const afterSetup = (await calls("save_settings")).at(-1).settings;
@@ -729,8 +753,26 @@ await page.click("#open-setup");
 await page.waitForSelector("#setup:not([hidden])");
 await page.keyboard.press("Escape");
 assert.ok(await page.isHidden("#setup"));
+await page.keyboard.press("Control+,");
+await page.click("#open-setup");
+await page.waitForSelector("#setup:not([hidden])");
+await page.click("#setup-later");
+await page.waitForSelector("#setup", { state: "hidden" });
+assert.equal((await calls("save_settings")).at(-1).settings.setup_done, false, "Later keeps setup available next launch");
+await page.evaluate(() => { window.__fake.cliFound = false; });
+await emit("open-setup", null);
+await page.waitForSelector("#setup:not([hidden])");
+await page.click("#setup-check");
+await page.waitForFunction(() => document.querySelector("#check-cli").dataset.ok === "no");
+await page.click("#setup-next");
+await page.click("#setup-next");
+assert.equal(await page.textContent("#setup-done"), "Finish without AI");
+await page.click("#setup-done");
+await page.waitForSelector("#setup", { state: "hidden" });
+assert.equal((await calls("save_settings")).at(-1).settings.setup_done, true, "local-only setup can finish without an AI CLI");
 // Put things back for the settings checks below.
-await emit("settings-changed", { ...afterSetup, claude_model: "haiku", claude_config_dir: "", voice_model: "base.en" });
+await emit("settings-changed", { ...afterSetup, setup_done: true, claude_model: "haiku", claude_config_dir: "", voice_model: "base.en" });
+await page.evaluate(() => { window.__fake.cliFound = true; });
 
 /* ----- settings ----- */
 
@@ -752,6 +794,39 @@ await page.fill(".cmd-row .cmd-name", "Build site");
 await page.keyboard.press("Enter"); // must not submit the settings
 assert.ok(await page.isVisible("#settings"));
 await page.fill(".cmd-row .cmd-command", "npm run build");
+
+// Phone link: a password twice, a code to scan, then an OK at the computer.
+assert.equal(await page.textContent("#phone-list"), "None yet.");
+await page.click("#phone-add");
+assert.ok(await page.isVisible("#phone-pair"));
+await page.fill("#phone-pass", "short");
+await page.click("#phone-show");
+assert.match(await page.textContent("#phone-msg"), /at least 8/);
+await page.fill("#phone-pass", "river-stone-42");
+await page.fill("#phone-pass2", "river-stone-43");
+await page.click("#phone-show");
+assert.match(await page.textContent("#phone-msg"), /different/);
+await page.fill("#phone-pass2", "river-stone-42");
+await page.click("#phone-show");
+await page.waitForSelector("#phone-code:not([hidden])");
+assert.equal((await calls("phone_pair_start")).at(-1).password, "river-stone-42");
+assert.match(await page.getAttribute("#phone-qr", "src"), /^data:image\/svg\+xml;base64,/);
+assert.equal(await page.inputValue("#phone-pass"), "", "the password is not left in the form");
+await page.locator("#phone-section").scrollIntoViewIfNeeded();
+await snap("6-settings-phone-code");
+await emit("phone-pair", { name: "Pixel 8" });
+await page.waitForSelector("#phone-ask:not([hidden])");
+assert.equal(await page.textContent("#phone-ask-text"), "Link “Pixel 8” to this computer?");
+await snap("6-settings-phone-ask");
+await page.click("#phone-allow");
+assert.equal((await calls("phone_pair_answer")).at(-1).allow, true);
+await page.waitForSelector("#phone-list .chip");
+assert.equal(await page.textContent("#phone-list .chip"), "Pixel 8×");
+assert.match(await page.textContent("#settings-msg"), /Linked/);
+assert.ok(await page.isHidden("#phone-pair"));
+await page.click("#phone-list .chip button");
+assert.equal((await calls("phone_unlink")).at(-1).id, "ab12");
+await page.waitForFunction(() => document.getElementById("phone-list").textContent === "None yet.");
 
 // Schedules show when they run next, and can be paused, added and deleted.
 await page.waitForSelector(".sched-row");
@@ -904,6 +979,96 @@ assert.match(await page.textContent("#notice"), /not found/);
   await p.close();
 }
 
+/* Two matching apps are a choice in the notch, not an Allow button. */
+{
+  const turn = await page.evaluate(() => window.__fake.nextTurn());
+  await emit("asked", { turn, text: "Open Teams", quiet: false });
+  await emit("action", {
+    turn, id: 9, kind: "open_app", summary: "Which Teams?", detail: "", status: "ask", result: "", always: false,
+    choices: ["Microsoft Teams (work or school)", "Microsoft Teams classic"],
+  });
+  assert.equal(await page.textContent("#label"), "Needs your OK");
+  assert.equal(await page.getAttribute("#label", "role"), "status");
+  assert.ok(await page.isVisible("#stop"));
+  assert.equal(await page.locator(".act-buttons button[data-decision]").count(), 0);
+  const choice = page.getByRole("button", { name: "Microsoft Teams classic", exact: true });
+  await choice.focus();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Microsoft Teams classic");
+  const stops = (await calls("stop")).length;
+  await page.keyboard.press("Escape");
+  await page.waitForFunction((n) => window.__fake.calls.filter((c) => c[0] === "stop").length > n, stops);
+  await page.waitForFunction(() => document.getElementById("stop").hidden);
+  await emit("asked", { turn, text: "Open Teams", quiet: false });
+  await emit("action", {
+    turn, id: 10, kind: "open_app", summary: "Which Teams?", detail: "", status: "ask", result: "", always: false,
+    choices: ["Microsoft Teams (work or school)", "Microsoft Teams classic"],
+  });
+  await page.getByRole("button", { name: "Microsoft Teams classic", exact: true }).click();
+  assert.equal((await calls("pick_local")).at(-1).index, 1);
+  const fit = await page.evaluate(() => {
+    const notch = document.getElementById("notch").getBoundingClientRect();
+    const content = document.getElementById("content");
+    return content.scrollWidth <= notch.width + 1;
+  });
+  assert.ok(fit, "the choices fit the notch");
+}
+
+/* A finished plan can be saved, and Stop still clears a choice. */
+{
+  const turn = await page.evaluate(() => window.__fake.nextTurn());
+  await emit("asked", { turn, text: "Open Teams and draft to Priya", quiet: false });
+  await emit("sequence", { turn, steps: [{ name: "open_app", arguments: { name: "Teams" } }, { name: "preview_draft", arguments: { recipient: "Priya", body: "late" } }] });
+  await emit("ai", { turn, kind: "done", text: "local" });
+  await page.fill("#save-seq input", "Late note");
+  await page.click("#save-seq button");
+  const saved = (await calls("save_sequence")).at(-1);
+  assert.equal(saved.name, "Late note");
+  assert.equal(saved.steps[0].arguments.name, "Teams");
+  assert.ok(await page.isHidden("#save-seq"));
+}
+
+/* Two Priyas are a choice. Switching windows keeps the draft and offers Copy. */
+{
+  const turn = await page.evaluate(() => window.__fake.nextTurn());
+  await emit("asked", { turn, text: "Draft to Priya saying exactly hi", quiet: false });
+  await emit("ai", { turn, kind: "draft", text: JSON.stringify({
+    recipient: "Priya", body: "I'll be 10 minutes late.\nSee you",
+    windows: [[7, "Chat | Priya | Microsoft Teams", "ms-teams.exe"], [8, "Chat | Priya | Microsoft Teams", "teams.exe"]],
+    labels: ["Priya — Work or school", "Priya — Personal"],
+  }) });
+  await emit("ai", { turn, kind: "done", text: "local" });
+  assert.match(await page.textContent(".msg.ai label"), /^Draft ready in Teams for Priya/);
+  assert.match(await page.textContent(".msg.ai [role=status]"), /Which Priya/);
+  const options = page.locator(".msg.ai select option");
+  assert.equal(await options.count(), 2);
+  assert.equal(await page.locator(".msg.ai select").evaluate((n) => n.selectedIndex), -1);
+  await page.locator(".msg.ai select").selectOption({ index: 0 });
+  await page.evaluate(() => (window.__fake.failDraft = "You switched windows. Your draft is still here."));
+  await page.getByRole("button", { name: "Insert draft", exact: true }).click();
+  await page.getByRole("button", { name: "Return to draft", exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.className), "draft-editor");
+  assert.equal(await page.locator(".msg.ai textarea").inputValue(), "I'll be 10 minutes late.\nSee you");
+  await page.evaluate(() => (window.__fake.failDraft = ""));
+}
+
+/* A literal draft remains editable, retains whitespace, and requires two distinct clicks. */
+{
+  const turn = await page.evaluate(() => window.__fake.nextTurn());
+  await emit("asked", {turn, text:"Draft to Priya", quiet:false});
+  await emit("ai", {turn, kind:"draft", text: JSON.stringify({recipient:"Priya", body:"  hi  ", windows:[[42,"Chat | Priya | Work"]]})});
+  await emit("ai", {turn, kind:"done", text:"local"});
+  const editor = page.locator(".draft-editor");
+  assert.equal(await editor.inputValue(), "  hi  ");
+  await editor.fill("  hello\nPriya  ");
+  await page.click("#copy");
+  assert.equal((await calls("copy_text")).at(-1).text, "  hello\nPriya  ");
+  assert.ok(await page.isHidden("#insert"));
+  await page.getByRole("button", {name:"Insert draft",exact:true}).click();
+  assert.equal((await calls("teams_draft")).at(-1).send,false);
+  await page.getByRole("button", {name:"Send to Priya",exact:true}).click();
+  assert.equal((await calls("teams_draft")).at(-1).send,true);
+  assert.equal((await calls("teams_draft")).at(-1).body,"  hello\nPriya  ");
+}
 /* ----- the glow page ----- */
 const glow = await browser.newPage({ viewport: { width: 736, height: 414 }, deviceScaleFactor: shots ? 2 : 1 });
 await glow.addInitScript(fake);

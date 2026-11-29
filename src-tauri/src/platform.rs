@@ -12,7 +12,7 @@ pub struct RawImage {
 }
 
 /// What the user was looking at when they woke the assistant.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Foreground {
     /// Window handle, kept so the answer can be pasted back into it.
     pub hwnd: isize,
@@ -45,7 +45,7 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL,
-        VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_TAB, VK_V,
+        VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -358,7 +358,11 @@ mod imp {
     /// Type text into the window in front, as if from the keyboard. With
     /// `soft_newlines` a new line is Shift+Enter, which starts a new line
     /// without sending in chat apps (Teams, Slack…); otherwise it is Enter.
-    pub fn type_text(text: &str, soft_newlines: bool) {
+    pub fn type_text(
+        text: &str,
+        soft_newlines: bool,
+        valid: impl Fn() -> bool,
+    ) -> Result<(), String> {
         let mut inputs = release_modifiers();
         for ch in text.chars() {
             match ch {
@@ -369,7 +373,7 @@ mod imp {
                     key(VK_SHIFT, true),
                 ]),
                 '\n' => inputs.extend([key(VK_RETURN, false), key(VK_RETURN, true)]),
-                '\t' => inputs.extend([key(VK_TAB, false), key(VK_TAB, true)]),
+
                 _ => {
                     let mut buf = [0u16; 2];
                     for unit in ch.encode_utf16(&mut buf) {
@@ -380,11 +384,15 @@ mod imp {
         }
         // In batches, so a long text does not overflow the input queue.
         for chunk in inputs.chunks(200) {
-            unsafe {
-                SendInput(chunk, size_of::<INPUT>() as i32);
+            if !valid() {
+                return Err("Typing stopped. Check the destination for a partial edit.".into());
+            }
+            if unsafe { SendInput(chunk, size_of::<INPUT>() as i32) } != chunk.len() as u32 {
+                return Err("Windows accepted only part of the input. Check the draft.".into());
             }
             sleep(Duration::from_millis(10));
         }
+        Ok(())
     }
 
     /// Press a chord such as Ctrl+T in the window in front.
@@ -419,9 +427,12 @@ mod imp {
     }
 
     /// Give focus back to `window` and press Ctrl+V there.
-    pub fn paste_into(window: isize) {
+    pub fn paste_into(window: isize) -> bool {
         force_foreground(window);
         sleep(Duration::from_millis(120));
+        if foreground().hwnd != window {
+            return false;
+        }
         // Release any modifier the user may still be holding (Ctrl+Enter
         // triggers the paste), then send a clean Ctrl+V.
         let inputs = [
@@ -435,9 +446,7 @@ mod imp {
             key(VK_V, true),
             key(VK_CONTROL, true),
         ];
-        unsafe {
-            SendInput(&inputs, size_of::<INPUT>() as i32);
-        }
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == inputs.len() as u32 }
     }
 }
 
@@ -467,7 +476,9 @@ mod imp {
     pub fn root_window_at(_x: i32, _y: i32) -> isize {
         0
     }
-    pub fn type_text(_text: &str, _soft_newlines: bool) {}
+    pub fn type_text(_: &str, _: bool, _: impl Fn() -> bool) -> Result<(), String> {
+        Err("Typing requires Windows.".into())
+    }
     pub fn press_keys(_keys: &crate::actions::Keys) {}
     pub fn capture_monitor(_window: isize) -> Option<RawImage> {
         None
@@ -476,7 +487,9 @@ mod imp {
         (0, 0)
     }
     pub fn force_foreground(_window: isize) {}
-    pub fn paste_into(_window: isize) {}
+    pub fn paste_into(_window: isize) -> bool {
+        false
+    }
 }
 
 pub use imp::*;

@@ -224,6 +224,145 @@ fn consequential() -> Value {
     })
 }
 
+/// Steps a plan may run without coming back to the model. A draft is only
+/// allowed as the last step of a sequence the user saved, because it waits
+/// for them to read it.
+pub const PLAN_STEPS: &[&str] = &[
+    "open_app",
+    "focus_window",
+    "open_url",
+    "find_on_screen",
+    "list_browser_profiles",
+    "wait",
+];
+
+pub const PLAN_LIMIT: usize = 8;
+
+/// One saved run: the steps, with `{app}`, `{recipient}` and `{text}`
+/// standing in for values the user can change. Nothing here is a window
+/// handle. Those are looked up again on every run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Sequence {
+    pub name: String,
+    pub steps: Vec<Value>,
+    pub inputs: std::collections::BTreeMap<String, String>,
+}
+
+/// Whether the next step of a plan is still allowed to start.
+pub fn plan_may_continue(started: u64, now: u64, busy: bool) -> bool {
+    busy && now == started
+}
+
+/// Check every step before any of them runs. `allow_draft` is for a saved
+/// sequence, whose last step may show a draft.
+pub fn validate_plan(steps: &[Value], allow_draft: bool, now: i64) -> Result<(), String> {
+    if steps.is_empty() || steps.len() > PLAN_LIMIT {
+        return Err("Give between one and eight steps.".into());
+    }
+    for (i, step) in steps.iter().enumerate() {
+        let kind = step.get("name").and_then(Value::as_str).unwrap_or("");
+        let arguments = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let draft = kind == "preview_draft";
+        if draft && !(allow_draft && i + 1 == steps.len()) {
+            return Err("A draft can only be the last step of a saved sequence.".into());
+        }
+        if !draft && !PLAN_STEPS.contains(&kind) {
+            return Err(format!(
+                "The plan contains an unsupported step \"{kind}\". It cannot click, type, or run a command on its own."
+            ));
+        }
+        if draft {
+            let body = arguments.get("body").and_then(Value::as_str).unwrap_or("");
+            if body.trim().is_empty() || body.len() > 32000 {
+                return Err("The draft needs the message text.".into());
+            }
+        } else if parse(kind, &arguments, &[], now).is_err() {
+            return Err("The plan contains an unsupported or invalid step.".into());
+        }
+    }
+    Ok(())
+}
+
+fn slot_for(step: &str, key: &str) -> Option<&'static str> {
+    match (step, key) {
+        ("open_app", "name") | ("focus_window", "title") => Some("app"),
+        ("preview_draft", "recipient") => Some("recipient"),
+        ("preview_draft", "body") | ("preview_draft", "text") => Some("text"),
+        _ => None,
+    }
+}
+
+/// Replace concrete app, recipient, and text values with slots the user can edit.
+pub fn templatize(
+    steps: &[Value],
+) -> Result<(Vec<Value>, std::collections::BTreeMap<String, String>), String> {
+    let mut inputs = std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for step in steps {
+        let name = step
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut arguments = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        if let Some(map) = arguments.as_object_mut() {
+            for (key, value) in map.iter_mut() {
+                let Some(slot) = slot_for(&name, key) else {
+                    continue;
+                };
+                let Some(text) = value.as_str() else { continue };
+                if text.is_empty() || text.contains('{') {
+                    continue;
+                }
+                if let Some(existing) = inputs.get(slot) {
+                    if existing != text {
+                        continue;
+                    }
+                } else {
+                    inputs.insert(slot.to_string(), text.to_string());
+                }
+                *value = Value::String(format!("{{{slot}}}"));
+            }
+        }
+        out.push(json!({"name": name, "arguments": arguments}));
+    }
+    Ok((out, inputs))
+}
+
+/// Put the user's current app, recipient, and text into the saved steps.
+pub fn bind_sequence(
+    steps: &[Value],
+    inputs: &std::collections::BTreeMap<String, String>,
+) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|step| apply_inputs(step, inputs))
+        .collect()
+}
+
+fn apply_inputs(value: &Value, inputs: &std::collections::BTreeMap<String, String>) -> Value {
+    match value {
+        Value::String(text) => {
+            let mut out = text.clone();
+            for (key, replacement) in inputs {
+                out = out.replace(&format!("{{{key}}}"), replacement);
+            }
+            Value::String(out)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| apply_inputs(v, inputs)).collect())
+        }
+        Value::Object(map) => {
+            let mut next = serde_json::Map::new();
+            for (key, item) in map {
+                next.insert(key.clone(), apply_inputs(item, inputs));
+            }
+            Value::Object(next)
+        }
+        other => other.clone(),
+    }
+}
+
 /// The tools offered to the AI, in MCP `tools/list` form.
 pub fn tool_definitions() -> Value {
     let tool = |name: &str, description: &str, mut properties: Value, required: &[&str]| {
@@ -235,6 +374,9 @@ pub fn tool_definitions() -> Value {
         })
     };
     json!([
+        tool("preview_draft","Show an editable draft for the user to review. Supply the exact body and optionally the Teams recipient. Finish the turn after this tool.",json!({"body":{"type":"string","maxLength":32000},"recipient":{"type":"string","maxLength":120}}),&["body"]),
+        tool("run_plan","Execute up to eight independent, ordered navigation or inspection steps locally in one call. Each step uses the normal action permissions. Stops on refusal or failure. Use a separate call if a later step needs an earlier result.",
+          json!({"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","required":["name","arguments"],"properties":{"name":{"enum":["open_app","focus_window","open_url","find_on_screen","list_browser_profiles","wait"]},"arguments":{"type":"object"}}}}}),&["steps"]),
         tool("open_url",
             "Open a web page in the user's own browser (their real profile, already signed in). Use for websites and web apps (GitHub, Gmail, Google Calendar, Slack, Teams on the web...). Only http and https links.",
             json!({
@@ -841,7 +983,11 @@ impl Action {
     pub fn takes_in_private_data(&self) -> bool {
         matches!(
             self,
-            Action::ReadFile { .. } | Action::ReadClipboard | Action::ListFolder { .. }
+            Action::ReadFile { .. }
+                | Action::ReadClipboard
+                | Action::ListFolder { .. }
+                | Action::FindOnScreen { .. }
+                | Action::LookAtScreen
         )
     }
 
@@ -849,7 +995,13 @@ impl Action {
     /// attachments or links that ask (they could carry data away).
     pub fn can_always_allow(&self) -> bool {
         match self {
-            Action::Schedule { .. } | Action::OpenUrl { .. } | Action::AttachFile { .. } => false,
+            Action::Schedule { .. }
+            | Action::OpenUrl { .. }
+            | Action::AttachFile { .. }
+            | Action::Click { .. }
+            | Action::PressKeys { .. }
+            | Action::TypeText { .. }
+            | Action::RunCommand { .. } => false,
             Action::OpenPath { path } => {
                 !crate::files::needs_ok_to_open(std::path::Path::new(path))
             }
@@ -1038,11 +1190,12 @@ fn short(s: &str, max: usize) -> String {
 
 /* ---------- finding apps and windows ---------- */
 
-/// Pick the Start-menu shortcut that best matches an app name. `items` are
-/// (shortcut name without ".lnk", path). Returns None if nothing is close.
-pub fn best_shortcut(name: &str, items: &[(String, PathBuf)]) -> Option<PathBuf> {
+/// Every Start-menu entry that ties for the best match. The list keeps the
+/// order it was given, so the caller can ask the user when more than one
+/// app fits. Uninstallers and readmes are left out.
+pub fn top_shortcuts<'a>(name: &str, items: &'a [(String, PathBuf)]) -> Vec<&'a (String, PathBuf)> {
     let want = name.trim().to_lowercase();
-    let want = want.strip_suffix(".exe").unwrap_or(&want);
+    let want = want.strip_suffix(".exe").unwrap_or(&want).to_string();
     let noise = [
         "uninstall",
         "readme",
@@ -1051,28 +1204,49 @@ pub fn best_shortcut(name: &str, items: &[(String, PathBuf)]) -> Option<PathBuf>
         "release notes",
         "website",
     ];
-    let mut best: Option<(u32, usize, &PathBuf)> = None;
-    for (stem, path) in items {
-        let s = stem.to_lowercase();
-        if noise.iter().any(|n| s.contains(n)) {
+    let mut best = 0u32;
+    let mut out = Vec::new();
+    for item in items {
+        let stem = item.0.to_lowercase();
+        if noise.iter().any(|n| stem.contains(n)) {
             continue;
         }
-        let score = if s == want {
-            3
-        } else if s.starts_with(want) && s[want.len()..].starts_with([' ', '-', '(']) {
-            2
-        } else if want.len() >= 3 && s.split([' ', '-']).any(|w| w == want) {
-            1
-        } else {
+        let score = shortcut_score(&want, &item.0);
+        if score == 0 {
             continue;
-        };
-        // Prefer the stronger match, then the shorter name.
-        let better = best.is_none_or(|(sc, len, _)| score > sc || (score == sc && s.len() < len));
-        if better {
-            best = Some((score, s.len(), path));
+        }
+        if score > best {
+            best = score;
+            out.clear();
+        }
+        if score == best {
+            out.push(item);
         }
     }
-    best.map(|(_, _, p)| p.clone())
+    out
+}
+
+fn shortcut_score(want: &str, stem: &str) -> u32 {
+    let s = stem.to_lowercase();
+    if s == want {
+        3
+    } else if s.starts_with(want) && s[want.len()..].starts_with([' ', '-', '(']) {
+        2
+    } else if want.len() >= 3 && s.split([' ', '-']).any(|w| w == want) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Pick the Start-menu shortcut that best matches an app name. `items` are
+/// (shortcut name without ".lnk", path). Returns None if nothing is close.
+/// When several tie, the shorter name wins, matching the previous choice.
+pub fn best_shortcut(name: &str, items: &[(String, PathBuf)]) -> Option<PathBuf> {
+    top_shortcuts(name, items)
+        .into_iter()
+        .min_by_key(|(stem, _)| stem.len())
+        .map(|(_, path)| path.clone())
 }
 
 /// Common Windows apps that have no Start-menu shortcut of their own.
@@ -1096,36 +1270,55 @@ pub fn builtin_app(name: &str) -> Option<&'static str> {
 /// A window that could be switched to: (handle, title, process name).
 pub type WindowInfo = (isize, String, String);
 
-/// The window whose title or app best matches `query`.
-pub fn best_window(query: &str, windows: &[WindowInfo]) -> Option<isize> {
+/// How well a window matches a name. 3 is an exact title, 2 is the app
+/// name or a title that contains the query, 1 is every word somewhere in
+/// the title.
+pub fn window_score(query: &str, title: &str, process: &str) -> u32 {
     let want = query.trim().to_lowercase();
     if want.is_empty() {
-        return None;
+        return 0;
     }
-    let score = |(_, title, process): &WindowInfo| {
-        let t = title.to_lowercase();
-        let p = process.to_lowercase();
-        let p = p.strip_suffix(".exe").unwrap_or(&p);
-        if t == want {
-            3
-        } else if p == want || t.contains(&want) {
-            2
-        } else if want.split_whitespace().all(|w| t.contains(w)) {
-            1
-        } else {
-            0
-        }
-    };
-    // Windows come front to back, so the first best match is the most
-    // recently used one.
-    let mut best: Option<(u32, isize)> = None;
+    let t = title.to_lowercase();
+    let p = process.to_lowercase();
+    let p = p.strip_suffix(".exe").unwrap_or(&p);
+    if t == want {
+        3
+    } else if p == want || t.contains(&want) {
+        2
+    } else if want
+        .split_whitespace()
+        .all(|w| !w.is_empty() && t.contains(w))
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Every window that ties for the best match, front to back.
+pub fn top_windows<'a>(query: &str, windows: &'a [WindowInfo]) -> Vec<&'a WindowInfo> {
+    let mut best = 0u32;
+    let mut out = Vec::new();
     for w in windows {
-        let s = score(w);
-        if s > 0 && best.is_none_or(|(b, _)| s > b) {
-            best = Some((s, w.0));
+        let score = window_score(query, &w.1, &w.2);
+        if score == 0 {
+            continue;
+        }
+        if score > best {
+            best = score;
+            out.clear();
+        }
+        if score == best {
+            out.push(w);
         }
     }
-    best.map(|(_, h)| h)
+    out
+}
+
+/// The window whose title or app best matches `query`.
+/// Windows come front to back, so a tie keeps the most recently used one.
+pub fn best_window(query: &str, windows: &[WindowInfo]) -> Option<isize> {
+    top_windows(query, windows).first().map(|w| w.0)
 }
 
 #[cfg(test)]
@@ -1668,6 +1861,8 @@ mod tests {
         assert_eq!(
             names,
             [
+                "preview_draft",
+                "run_plan",
                 "open_url",
                 "list_browser_profiles",
                 "find_on_screen",
@@ -1726,6 +1921,34 @@ mod tests {
     }
 
     #[test]
+    fn tied_app_names_are_all_returned() {
+        let items = [
+            ("Microsoft Teams (work or school)", "work.lnk"),
+            ("Microsoft Teams classic", "classic.lnk"),
+            ("Uninstall Teams", "uninstall.lnk"),
+        ]
+        .into_iter()
+        .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
+        .collect::<Vec<_>>();
+        let names: Vec<_> = top_shortcuts("Teams", &items)
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Microsoft Teams (work or school)",
+                "Microsoft Teams classic"
+            ]
+        );
+        // A single automatic choice still prefers the shorter name.
+        assert_eq!(
+            best_shortcut("Teams", &items).unwrap(),
+            PathBuf::from("classic.lnk")
+        );
+    }
+
+    #[test]
     fn finds_windows() {
         let wins: Vec<WindowInfo> = vec![
             (
@@ -1741,5 +1964,80 @@ mod tests {
         assert_eq!(best_window("chrome", &wins), Some(1), "front-most match");
         assert_eq!(best_window("github chrome", &wins), Some(3));
         assert_eq!(best_window("excel", &wins), None);
+    }
+
+    #[test]
+    fn a_plan_cannot_click_type_or_run_ahead_of_the_user() {
+        let now = now();
+        let ok = json!([
+            {"name":"open_app","arguments":{"name":"Calculator"}},
+            {"name":"wait","arguments":{"seconds":1}}
+        ]);
+        assert!(validate_plan(ok.as_array().unwrap(), false, now).is_ok());
+        for kind in [
+            "click",
+            "type_text",
+            "press_keys",
+            "run_saved_command",
+            "preview_draft",
+        ] {
+            let steps = json!([{"name":kind,"arguments":{"text":"hi","body":"hi","name":"x","keys":"Enter"}}]);
+            assert!(
+                validate_plan(steps.as_array().unwrap(), false, now).is_err(),
+                "{kind}"
+            );
+        }
+        let nine = Value::Array(vec![json!({"name":"wait","arguments":{"seconds":1}}); 9]);
+        assert!(validate_plan(nine.as_array().unwrap(), false, now).is_err());
+        assert!(!plan_may_continue(3, 4, true), "stop changes the turn");
+        assert!(!plan_may_continue(3, 3, false));
+        assert!(plan_may_continue(3, 3, true));
+    }
+
+    #[test]
+    fn a_saved_sequence_reresolves_its_inputs() {
+        let steps = json!([
+            {"name":"open_app","arguments":{"name":"Teams"}},
+            {"name":"preview_draft","arguments":{"recipient":"Priya","body":"late"}}
+        ]);
+        let (template, inputs) = templatize(steps.as_array().unwrap()).unwrap();
+        assert_eq!(inputs["app"], "Teams");
+        assert_eq!(inputs["recipient"], "Priya");
+        assert_eq!(inputs["text"], "late");
+        assert_eq!(template[0]["arguments"]["name"], "{app}");
+        assert_eq!(template[1]["arguments"]["body"], "{text}");
+        let mut edited = inputs.clone();
+        edited.insert("app".into(), "Calculator".into());
+        edited.insert(
+            "text".into(),
+            "I'll be 10 minutes late.\nSee you — 🪁".into(),
+        );
+        let ready = bind_sequence(&template, &edited);
+        assert_eq!(ready[0]["arguments"]["name"], "Calculator");
+        assert_eq!(
+            ready[1]["arguments"]["body"],
+            "I'll be 10 minutes late.\nSee you — 🪁"
+        );
+        assert!(validate_plan(&ready, true, now()).is_ok());
+        let dumped = serde_json::to_string(&ready).unwrap();
+        assert!(!dumped.contains("hwnd") && !dumped.contains(".lnk"));
+        let draft_first = json!([
+            {"name":"preview_draft","arguments":{"body":"hi"}},
+            {"name":"open_app","arguments":{"name":"Calculator"}}
+        ]);
+        assert!(validate_plan(draft_first.as_array().unwrap(), true, now()).is_err());
+    }
+
+    #[test]
+    fn tied_windows_stay_in_front_to_back_order() {
+        let wins = vec![
+            (1, "Inbox - Chrome".into(), "chrome.exe".into()),
+            (2, "Docs - Chrome".into(), "chrome.exe".into()),
+            (3, "Calculator".into(), "ApplicationFrameHost.exe".into()),
+        ];
+        let ids: Vec<_> = top_windows("chrome", &wins).iter().map(|w| w.0).collect();
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(best_window("chrome", &wins), Some(1));
+        assert_eq!(top_windows("Calculator", &wins).len(), 1);
     }
 }

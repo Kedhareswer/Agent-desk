@@ -265,7 +265,9 @@ mod imp {
             for i in 0..n {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let ct = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
-                if super::kind_name(ct).is_none() {
+                if super::kind_name(ct).is_none()
+                    || e.CurrentIsPassword().map_or(true, |v| v.as_bool())
+                {
                     continue;
                 }
                 let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
@@ -283,6 +285,110 @@ mod imp {
                 raw.push((ct, name, value, [r.left, r.top, r.right, r.bottom]));
             }
             Ok(shape(raw, query, limit))
+        }
+    }
+
+    pub fn teams_composer(
+        window: isize,
+        body: &str,
+        send: bool,
+        previous: &str,
+        valid: impl Fn() -> Result<(), String>,
+        on_submit: impl Fn(),
+    ) -> Result<String, String> {
+        let uia = automation()?;
+        unsafe {
+            let root = uia
+                .ElementFromHandle(HWND(window as *mut _))
+                .map_err(|e| e.to_string())?;
+            let all = root
+                .FindAll(
+                    TreeScope_Descendants,
+                    &uia.CreateTrueCondition().map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut editors = Vec::new();
+            let mut buttons = Vec::new();
+            for i in 0..all.Length().unwrap_or(0).min(4000) {
+                let Ok(e) = all.GetElement(i) else { continue };
+                if !e.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
+                    || !e.CurrentIsOffscreen().is_ok_and(|b| !b.as_bool())
+                {
+                    continue;
+                }
+                let name = e
+                    .CurrentName()
+                    .map(|s| s.to_string().to_lowercase())
+                    .unwrap_or_default();
+                let kind = e.CurrentControlType().map(|t| t.0).unwrap_or(0);
+                if kind == 50004
+                    && ["type a message", "type a message here", "message"].contains(&name.as_str())
+                    && e.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
+                {
+                    editors.push(e);
+                } else if send
+                    && kind == 50000
+                    && ["send", "send (ctrl+enter)"].contains(&name.as_str())
+                {
+                    buttons.push(e);
+                }
+            }
+            let [editor] = editors.as_slice() else {
+                return Err("Could not identify one writable Teams composer. Your draft is available to copy.".into());
+            };
+            let value = editor.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_|"This Teams editor does not expose a verifiable value. Copy the draft into the conversation.")?;
+            let read = || {
+                value
+                    .CurrentValue()
+                    .map(|v| v.to_string().replace("\r\n", "\n"))
+                    .map_err(|e| e.to_string())
+            };
+            if send {
+                let [button] = buttons.as_slice() else {
+                    return Err("Open the conversation and use its Send button.".into());
+                };
+                let invoke = button
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .map_err(|e| e.to_string())?;
+                valid()?;
+                crate::local::composer_gate(&read()?, previous, body, true)?;
+                // The window and the text, again, in the moment before the press.
+                valid()?;
+                on_submit();
+                invoke.Invoke().map_err(|_| {
+                    "Delivery is uncertain. Check the conversation before trying again."
+                })?;
+                return Ok("Send requested. Check the conversation for delivery.".into());
+            }
+            valid()?;
+            crate::local::composer_gate(&read()?, previous, body, false)?;
+            valid()?;
+            value
+                .SetValue(&windows::core::BSTR::from(body))
+                .map_err(|e| e.to_string())?;
+            valid()?;
+            if read()? != crate::local::normalize_draft(body) {
+                return Err(
+                    "Insertion could not be verified. Check the conversation before retrying."
+                        .into(),
+                );
+            }
+            Ok("Draft verified in Teams.".into())
+        }
+    }
+
+    pub fn focused_at(x: i32, y: i32) -> bool {
+        physical_pixels();
+        let Ok(uia) = automation() else { return false };
+        unsafe {
+            let Ok(target) = uia.ElementFromPoint(POINT { x, y }) else {
+                return false;
+            };
+            let Ok(focused) = uia.GetFocusedElement() else {
+                return false;
+            };
+            uia.CompareElements(&target, &focused)
+                .is_ok_and(|same| same.as_bool())
         }
     }
 
@@ -548,6 +654,19 @@ mod imp {
         _limit: usize,
     ) -> Result<Vec<Element>, String> {
         Err("Reading the screen works on Windows only.".into())
+    }
+    pub fn teams_composer(
+        _: isize,
+        _: &str,
+        _: bool,
+        _: &str,
+        _: impl Fn() -> Result<(), String>,
+        _: impl Fn(),
+    ) -> Result<String, String> {
+        Err("Teams drafting requires Windows.".into())
+    }
+    pub fn focused_at(_x: i32, _y: i32) -> bool {
+        false
     }
     pub fn element_at(_x: i32, _y: i32) -> Option<(String, &'static str)> {
         None

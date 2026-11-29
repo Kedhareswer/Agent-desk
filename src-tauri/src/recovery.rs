@@ -39,6 +39,8 @@ pub struct Pending {
     /// The AI process already died once on this request and it was resent.
     #[serde(default)]
     pub retried: bool,
+    #[serde(default)]
+    pub check_before_retry: bool,
 }
 
 pub fn now() -> u64 {
@@ -49,13 +51,15 @@ pub fn now() -> u64 {
 }
 
 pub fn save(dir: &Path, pending: &Pending) {
-    let Ok(json) = serde_json::to_vec(pending) else {
-        return;
-    };
+    let _ = checkpoint(dir, pending);
+}
+
+pub fn checkpoint(dir: &Path, pending: &Pending) -> Result<(), String> {
+    let json = serde_json::to_vec(pending).map_err(|e| e.to_string())?;
     let tmp = dir.join("pending-task.json.tmp");
-    if fs::write(&tmp, json).is_ok() {
-        let _ = fs::rename(&tmp, dir.join(PENDING));
-    }
+    fs::write(&tmp, json)
+        .and_then(|_| fs::rename(&tmp, dir.join(PENDING)))
+        .map_err(|e| format!("Could not save task progress: {e}"))
 }
 
 pub fn load(dir: &Path) -> Option<Pending> {
@@ -65,6 +69,45 @@ pub fn load(dir: &Path) -> Option<Pending> {
 
 pub fn clear(dir: &Path) {
     let _ = fs::remove_file(dir.join(PENDING));
+}
+
+const PENDING_SEND: &str = "pending-send.json";
+
+/// A Teams send whose button was about to be pressed. Kept so a crash
+/// during the press cannot be replayed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PendingSend {
+    pub turn: u64,
+    pub recipient: String,
+    pub body: String,
+    pub at: u64,
+}
+
+pub fn save_send(dir: &Path, send: &PendingSend) -> Result<(), String> {
+    let json = serde_json::to_vec(send).map_err(|e| e.to_string())?;
+    let tmp = dir.join("pending-send.json.tmp");
+    fs::write(&tmp, json)
+        .and_then(|_| fs::rename(&tmp, dir.join(PENDING_SEND)))
+        .map_err(|e| format!("Could not record the send: {e}"))
+}
+
+pub fn load_send(dir: &Path) -> Option<PendingSend> {
+    let bytes = fs::read(dir.join(PENDING_SEND)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn clear_send(dir: &Path) {
+    let _ = fs::remove_file(dir.join(PENDING_SEND));
+}
+
+pub fn send_is_recent(send: &PendingSend, now: u64) -> bool {
+    !send.recipient.trim().is_empty() && now.saturating_sub(send.at) <= OFFER_FOR_SECS
+}
+
+/// The same recipient and text were already submitted. A different text is
+/// a new decision and is not blocked by the old one.
+pub fn send_blocks_replay(saved: &PendingSend, recipient: &str, body: &str) -> bool {
+    saved.recipient == recipient && saved.body == body
 }
 
 /// Is a request left over from a crash still worth offering?
@@ -183,6 +226,7 @@ mod tests {
             prompt: "open my GitHub".into(),
             at: 100,
             retried: false,
+            check_before_retry: false,
         };
         save(&dir, &p);
         assert_eq!(load(&dir), Some(p));
@@ -198,6 +242,7 @@ mod tests {
             prompt: "check my repos".into(),
             at: 1_000,
             retried: false,
+            check_before_retry: false,
         };
         assert!(worth_offering(&p, 1_000 + 60));
         assert!(!worth_offering(&p, 1_000 + OFFER_FOR_SECS + 1));
@@ -206,6 +251,34 @@ mod tests {
             ..p
         };
         assert!(!worth_offering(&empty, 1_000));
+    }
+
+    #[test]
+    fn a_started_send_is_not_replayed() {
+        let dir = temp_dir("send");
+        let send = PendingSend {
+            turn: 4,
+            recipient: "Priya".into(),
+            body: "I'll be 10 minutes late.\nSee you — 🪁".into(),
+            at: 50,
+        };
+        assert!(load_send(&dir).is_none(), "before submission");
+        save_send(&dir, &send).unwrap();
+        let saved = load_send(&dir).unwrap();
+        assert!(
+            send_blocks_replay(&saved, "Priya", &send.body),
+            "during submission"
+        );
+        assert!(
+            !send_blocks_replay(&saved, "Priya", "a different message"),
+            "editing the text starts a new decision"
+        );
+        assert!(!send_blocks_replay(&saved, "Priya N", &send.body));
+        clear_send(&dir);
+        assert!(load_send(&dir).is_none(), "after the send was resolved");
+        assert!(send_is_recent(&send, 50 + 60));
+        assert!(!send_is_recent(&send, 50 + OFFER_FOR_SECS + 1));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

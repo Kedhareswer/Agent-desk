@@ -33,7 +33,8 @@ asking:
    opens the notch for typing.
 5. **Private.** Speech is transcribed on the device. The overlay is excluded
    from screen capture by default. Nothing is sent anywhere except through
-   the user's own CLI.
+   the user's own CLI. The one exception is the phone link, off by default:
+   end-to-end encrypted through a relay that cannot read it.
 
 ## Modes
 
@@ -45,6 +46,8 @@ asking:
 | Insert | Ctrl + Alt + Enter (registered while visible) or Ctrl + Enter in the notch | Pastes the last answer into the app the user came from. |
 | Act | Any request in push to talk or type mode | The AI may call Agent Desk's actions. Each step shows in the notch; risky ones wait for Allow / Always allow / Don't (Enter / Esc). Never in live mode. |
 | Scheduled | A schedule's time comes (tray process checks every 20 s) | Starts a fresh conversation with the schedule's prompt, as if the user asked, and shows it in the notch. |
+| Phone | A task arrives from a linked phone (Phone link on) | Like a scheduled task: a fresh conversation, every step asks, and the question, steps and answer also go to the phone. Shown in the notch as "From <phone>". |
+| On device | An exact, simple command (`quick.rs`, `local.rs`) | Opened, searched, typed or answered on the computer with no AI request and no screenshot. Same confirmation rules as the AI's steps. |
 
 ## Layout
 
@@ -52,6 +55,17 @@ asking:
 src-tauri/                  Rust (Tauri 2) – all system work
   src/main.rs               App state, windows, tray, commands, push-to-talk
                             flow, live-mode loop, settings application
+  src/local.rs              Explicit open / launch / switch commands, handled
+                            before any provider or screenshot. Ambiguous app
+                            names are offered in the notch. Exact Teams drafts.
+  src/quick.rs              Pure: more requests understood without the AI
+                            (web address, search, home folders, saved
+                            command, one chord, quoted typing, time, date),
+                            turned into Agent Desk's own tool calls
+  src/remote.rs             Pure: the phone link protocol (pairing, AES-GCM,
+                            counters, parts), phone.json, curl transport
+  src/phone.rs              Phone link glue: relay listener, tasks from a
+                            phone, forwarding steps and answers to it
   src/backend.rs            Claude/Codex CLI bridge, system prompts
                             (SYSTEM_PROMPT, ACTIONS_PROMPT, LIVE_PROMPT),
                             MCP config for each CLI, stream parsing
@@ -103,6 +117,12 @@ ui/                         Plain HTML/CSS/JS – no framework, no build step
   markdown.js               Small safe Markdown renderer (escapes first)
   glow.html                 Click-through screen-edge glow
 tests/ui.test.mjs           Playwright test of the UI with a fake Tauri bridge
+tests/remote.test.mjs       Phone page in a phone-sized browser against a
+                            stand-in relay; crypto vectors (tests/fixtures)
+tests/remote-e2e.mjs        The real Rust side (ignored test) against the
+                            phone page (`npm run test:phone`, needs cargo)
+docs/remote/                The phone page (GitHub Pages): plain HTML/CSS/JS,
+                            crypto.js shared with the tests
 scripts/version.mjs         One version everywhere; changelog → release notes
 scripts/record-demo.mjs     README GIFs (demo, act, how-to) from the real UI
                             with a fake bridge; needs ffmpeg
@@ -124,9 +144,15 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   `save_settings`, `status`, `ask`, `stop`, `new_chat`, `hide`, `resize`,
   `focus`, `copy_text`, `insert_text`, `answer_action`, `list_schedules`,
   `save_schedule`, `delete_schedule`, `run_schedule_now`, `setup_info`,
-  `list_models`, `download_speech`, `set_hit_regions` (passthrough.rs).
+  `list_models`, `download_speech`, `set_hit_regions` (passthrough.rs),
+  `teams_draft`, `pick_local` (local.rs), `save_sequence`, `run_sequence`,
+  `phone_info`, `phone_pair_start`, `phone_pair_answer`,
+  `phone_pair_cancel`, `phone_unlink` (phone.rs).
 - **Rust → UI:** events emitted to the `main` window:
-  - `ai` `{turn, kind: delta|done|error, text}` answer stream
+  - `ai` `{turn, kind: delta|done|error, text}` answer stream. Also
+    `local` (a result made on the device; `done` then carries `"local"`),
+    `draft` (an exact draft to review) and `uncertain` (the AI process died
+    after a desktop step may have run: shown without "Try again").
   - `phase` `{phase: listening|transcribing|preparing|cancelled|error, text}`
   - `asked` `{turn, text, quiet, scheduled}` a question the app sent itself
     (speech, live mode or a schedule). `quiet: true` means live check-in:
@@ -144,6 +170,8 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   - `wake` `{title, process, has_screen, typing}`, `refocus`, `level`
     (0–1 loudness; not drawn any more), `live` (bool), `live-heard` `{who, text}`, `live-note`,
     `insert-request`, `open-settings`, `settings-changed`.
+  - `phone-pair` `{name}` a phone with the right password wants to link;
+    Settings asks Allow / Don't (`phone_pair_answer`).
 - **Turn ids:** every `ask` gets an increasing turn id. Events for other
   turns are ignored. Events can arrive **before** the UI knows its turn id
   (the CLI is fast); `main.js` buffers them in `state.early`. Keep that.
@@ -179,9 +207,15 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   actions on, `codex_tool_args` adds the same server
   (`-c mcp_servers.agentdesk.url=…`, token via the `AGENT_DESK_MCP_TOKEN`
   environment variable, `default_tools_approval_mode="approve"` because the
-  notch does the asking) and switches off the user's apps, plugins and every
-  `[mcp_servers.<name>]` in `~/.codex/config.toml` for that run. Same
+  notch does the asking). Every run also gets `CODEX_ISOLATION`
+  (`--ignore-user-config --ignore-rules --disable apps --disable plugins`),
+  so none of the user's MCP servers, apps, plugins or rules are loaded. Same
   actions, same checks and confirmations for both providers.
+- The Claude process is started when the notch appears (`prewarm`), while
+  the user is still speaking, and again after New. Never remove that: it is
+  most of the "first words in 1 to 3 seconds". The screenshot is also taken
+  at wake (`capture_context`) and sent only if the same window is still in
+  front; a request handled on the device drops it unsent.
 
 ## Action rules
 
@@ -266,6 +300,48 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   library.
 - Typing and keys never go into the notch: `prepare_keyboard` refocuses the
   window the user came from (or the last `focus_window` target).
+
+## On-device commands
+
+- `send_question` tries `quick::parse` and then `local::parse` before any
+  AI request (never in live mode). Both are pure and return `None` unless
+  the whole request is one plain command, so "how do I open X" or "search
+  for cats and then open the first one" still go to the AI. Add negative
+  tests with every new pattern.
+- They run through `tasks::run_quick` -> `run_steps` -> `checked_call`, the
+  same gate as the AI's tool calls: `actions_enabled`, confirmations,
+  "Always allow", private-data rules. Never add a second executor.
+- A local turn holds the engine busy (`begin_local`) until `end_local(turn)`;
+  `end_local` only clears busy for its own turn, so a Stop followed by a new
+  request is never marked idle underneath.
+
+## Phone link rules
+
+- Off by default (`phone_link`). While off: no listener, no curl, no network.
+  On with no phone linked and no pairing open: still no listener.
+- Relay: ntfy (`phone_relay`, default https://ntfy.sh, https only). Two
+  random 128-bit topics (`up` phone to computer, `down` computer to phone) in
+  `<config>/phone.json`. curl (shipped with Windows) does the HTTP: one
+  `curl -N .../json` listener while on, one `curl -X POST` per part. Parts are
+  at most 3000 base64 characters (ntfy turns bodies over 4 KB into
+  attachments); answers to the phone are cut at 12 KB.
+- Pairing needs the QR code on screen (topics and a 256-bit secret in the
+  URL's fragment, never sent to a server), the pairing password
+  (PBKDF2-SHA256, 600 000 rounds, salt = the secret) and Allow at the
+  computer. The code works once, for 10 minutes. The phone then gets its own
+  random 256-bit key, stored on the computer with DPAPI and on the phone
+  wrapped by the password.
+- Every message: AES-256-GCM, additional data `agent-desk/1/<device>/<up|down>`,
+  a counter that must increase (stored, so restarts cannot replay) and a time
+  stamp within 10 minutes. Undecryptable, replayed, stale or too-frequent
+  (30 a minute) messages are dropped silently.
+- A phone task is a fresh conversation in which every step asks
+  (`scheduled_turn`), never offers "Always allow", and goes to the phone as
+  well as the notch. One phone task at a time; busy, live mode, talking or
+  a pending question answers "busy". Stop from the phone runs `halt`.
+- The phone page (`docs/remote/`) has its own strict CSP, no CDN, no
+  framework; `crypto.js` is the only crypto and is tested against the Rust
+  vectors. Keep `remote.rs` and `crypto.js` in step.
 
 ## Setup screen
 
@@ -473,6 +549,7 @@ npm ci && npx playwright install chromium
 npm run dev                                   # run the app
 npm test                                      # cargo test + UI test
 npm run test:ui -- <screenshot-dir>           # UI test with screenshots
+npm run test:phone                            # Rust side + phone page, end to end
 npm run format && npm run lint                # rustfmt, clippy, version check
 npx tauri build                               # Windows installer (on Windows)
 ```
@@ -549,8 +626,11 @@ The app builds and runs on Linux for development; Windows-only parts
   test harness, but not from the packaged app with voice. Typing, key
   chords, `focus_window`, `open_app` and the confirmation buttons in the
   non-focusable notch have not been tried by hand.
-- Codex: MCP servers whose names need quoting (for example `my-server`)
-  cannot be switched off with `-c` and stay available to Codex.
+- Phone link: the protocol was run end to end between the real Rust side
+  (curl) and the phone page in a browser, through a stand-in relay. Not yet
+  tried: the real ntfy.sh, a real phone, and a phone task in the running
+  app. The phone page is served from GitHub Pages (`docs/`), which the
+  repository owner has to switch on once.
 - Schedules have unit tests for timing but have not fired from the real
   tray app yet.
 

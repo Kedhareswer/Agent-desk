@@ -30,7 +30,26 @@ pub fn last() -> Option<(i32, i32)> {
 pub fn glide(app: &AppHandle, x: i32, y: i32) {
     *LAST.lock().unwrap() = Some((x, y));
     GENERATION.fetch_add(1, Ordering::SeqCst);
-    let Some(win) = app.get_webview_window("pointer") else {
+    // Most requests need no pointer. Create its webview on the first gesture.
+    let Some(win) = app.get_webview_window("pointer").or_else(|| {
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == "pointer")?;
+        let protected = app
+            .state::<crate::App>()
+            .settings
+            .lock()
+            .ok()?
+            .hide_from_capture;
+        tauri::WebviewWindowBuilder::from_config(app, config)
+            .ok()?
+            .content_protected(protected)
+            .build()
+            .ok()
+    }) else {
         return;
     };
     let to = (x + 1, y + 1);

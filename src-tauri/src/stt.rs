@@ -302,6 +302,19 @@ mod tests {
             .expect("AGENT_DESK_EXPECT")
             .to_lowercase();
         assert!(text.to_lowercase().contains(&expect), "{text}");
+        let mut times = vec![started.elapsed().as_micros()];
+        for _ in 0..4 {
+            let started = Instant::now();
+            let again = t.transcribe(&samples).unwrap();
+            assert!(again.to_lowercase().contains(&expect), "{again}");
+            times.push(started.elapsed().as_micros());
+        }
+        times.sort();
+        eprintln!(
+            "5 transcriptions of the same clip: median {} us, p95 {} us",
+            crate::local::percentile(&times, 0.5),
+            crate::local::percentile(&times, 0.95)
+        );
 
         // Silence must come back empty, not as an invented sentence.
         let silence = t.transcribe(&vec![0.0; 16_000 * 2]).unwrap();

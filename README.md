@@ -40,7 +40,7 @@ mean?"* is all you need to say.
 |  |  |
 | --- | --- |
 | 💳 **No API key** | It drives the [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) CLI you're already signed in to. No extra bill. |
-| ⚡ **Fast** | First words in about 1 to 3 seconds. It starts warming up the moment you press the keys. |
+| ⚡ **Fast** | First words in about 1 to 3 seconds: the AI warms up while you speak. Simple commands skip the AI entirely and run on your PC. |
 | 🔒 **Private** | Your voice is transcribed on your own computer. The notch is hidden from screen shares. |
 | 🪶 **Light** | Native Tauri + Rust, not Electron. Idle, it's one small tray process. |
 | 👻 **Out of the way** | No taskbar window, never steals focus, and the mouse passes straight through it. |
@@ -57,11 +57,33 @@ mean?"* is all you need to say.
 | 🤝 **Work with me** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> follows a call and speaks up only when it can help. |
 | 🔊 **Read aloud, pin, history** | Hear an answer, keep it open, or find an old one with <kbd>Ctrl</kbd> + <kbd>H</kbd>. |
 | 📐 **Any edge** | Drag it to the top, bottom, left or right of any monitor. |
+| 📱 **From your phone** | Send a task from anywhere, approve its steps on the phone, read the answer there. End-to-end encrypted. |
+
+### Works without the AI
+
+These run on your PC in a blink, with no AI request and no screenshot. Anything
+else, or anything with a second instruction in it, goes to the AI as usual.
+
+| Say or type | What happens |
+| --- | --- |
+| `Open Calculator` · `Switch to Notepad` · `Open Calculator then open Paint` | Opens or switches apps. If two match, the notch asks which. |
+| `Open github.com` · `Go to https://example.org/docs` | Opens the page. |
+| `Search for rust tauri` · `Google café hours` · `Search YouTube for lo-fi` | Opens the search. |
+| `Open my downloads` (documents, desktop, pictures, music, videos) | Opens the folder. |
+| `Run Build site` | Runs a command you saved in Settings, after you allow it. |
+| `Press Ctrl+T` · `Type "Hello, Sam"` | One key chord, or exactly the quoted words. |
+| `What time is it?` · `What's the date?` | Answered from the clock. |
+
+Steps that open, type or press need desktop actions turned on in Settings, and
+they follow the same Allow / Don't rules as the AI's steps. History has
+**Edit request** to reuse a sequence with different inputs.
+
+Use `Draft exactly "Meet at 10."` for an editable draft, or `Draft to Priya saying exactly "Meet at 10."` for an open Teams conversation. If two Priyas match, the notch asks which account. Review the destination and body before **Insert draft**. **Send to Priya** appears after Agent Desk reads back the inserted text. If you switch windows, the draft stays here with **Copy draft**. If the Teams window or composer cannot be identified, **Copy draft** keeps the text. A send that may already have gone out is not repeated; Agent Desk asks you to check the conversation.
 
 ## Before you start
 
-- Windows 10 (2004 or later) or Windows 11, and a microphone.
-- One AI CLI, installed and signed in:
+- Windows 10 (2004 or later) or Windows 11. Typed local commands work without an AI CLI. Voice input also needs a microphone and the local speech model.
+- For AI planning and composition, install and sign in to one CLI:
   - **Claude Code** with a Claude plan: install it, then run `claude` once.
   - **Codex** with a ChatGPT plan: `npm install -g @openai/codex`, then run `codex` once.
 
@@ -78,9 +100,13 @@ The installer is per user (no admin needed). Each release lists SHA-256
 checksums in `SHA256SUMS.txt`. The app isn't code signed yet, so SmartScreen
 asks once: **More info → Run anyway**.
 
-On first launch the notch opens a short setup screen. It checks your CLI and
-sign-in, lets you pick a model and downloads the speech model (148 MB, once).
-Open it again any time from the tray: **Setup and guide**.
+On first launch the notch walks you through the AI CLI and sign-in, optional
+on-device voice, what Agent Desk can do, and the screen and computer access you
+want to enable. Voice needs one speech model download (148 MB for the default
+model); typing needs no model, and local app opening needs no AI sign-in once
+you enable computer actions. New installs start with screenshots and computer
+actions off. Choose **Later** to return on
+the next launch, or reopen the guide from the tray any time.
 
 ## Use it
 
@@ -162,6 +188,29 @@ more of your plan's allowance than asking by hand.
 
 </details>
 
+### From your phone
+
+Send a task from anywhere: *"open my calendar and tell me what's next"*. The
+notch on the computer shows it as **From Pixel 8**, every step waits for
+**Allow** on the phone, and the answer comes back to the phone.
+
+1. On the computer: **Settings → Phone link**, turn it on and **Save**.
+2. **Link a phone**, choose a pairing password (8 characters or more), and
+   **Show code**.
+3. Scan the code with the phone's camera and type the same password there.
+4. The notch asks *Link "Pixel 8" to this computer?* Choose **Allow**.
+
+That is two factors at the computer: the code on its screen, and the
+password. The phone then gets a key of its own, kept locked by the password,
+so it is asked again whenever the page opens. **Unlink** a phone in Settings
+at any time.
+
+Messages go through [ntfy](https://ntfy.sh), a public relay, end-to-end
+encrypted (AES-256-GCM): the relay sees only scrambled data, never the task,
+the steps or the answer. You can point it at your own ntfy server in
+**Settings → Advanced**. While Phone link is off there is no network traffic
+at all, and it only works while Agent Desk is running.
+
 <details>
 <summary><b>Settings</b></summary>
 
@@ -203,6 +252,10 @@ automatic updates. Settings open inside the notch, like everything else.
 - 🙈 **Hidden from screen shares, never disguised.** The notch uses Windows'
   `WDA_EXCLUDEFROMCAPTURE` (you can turn it off). Agent Desk always shows
   under its own name.
+- 📱 **Phone link is off until you turn it on.** Then tasks and answers
+  travel end-to-end encrypted through a relay that cannot read them. Pairing
+  needs the code on your screen, your password and your OK at the computer.
+  Every step a phone asks for needs your OK on the phone.
 - 🕘 **History stays local.** The last 40 answers live in the app's own
   storage. **Clear** removes them.
 - 🛡️ **Answers can't run code**, and the updater only installs releases
@@ -220,6 +273,8 @@ Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md)
 | A click went through the notch | On purpose: only its buttons take clicks. Tap <kbd>Ctrl</kbd> + <kbd>Alt</kbd> to type into it. |
 | "There is no app called …" | Use the name shown in the Start menu, or ask for the website. |
 | A schedule didn't run | Agent Desk must be running. Check **Start with Windows** and that it isn't paused. |
+| The phone says "Computer not reachable" | Agent Desk must be running with **Phone link** on, and the computer online. |
+| The phone waits after **Link** | Check the notch on the computer for *Link …?*. Nothing there means the password differs: type it again and tap **Link**. |
 | Scoop says Agent Desk is still running | Use tray → **Update with Scoop**, or quit first. |
 
 ## How it works
@@ -227,6 +282,10 @@ Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md)
 ```
  Ctrl + Alt ─► keyboard hook ─► microphone ─► whisper.cpp (on device)
                                                   │ text
+                                                  ▼
+     "open X", "search for", "open my downloads",─┼─► done on this computer
+      "press", "type", "what time is it"…         │   (no screenshot, no model)
+                                                  │ anything else
  screenshot + window title ──────────────────────►│
                                                   ▼
                         claude -p  /  codex exec  (your subscription)

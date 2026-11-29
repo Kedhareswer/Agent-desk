@@ -32,8 +32,8 @@ const STATES = {
   interrupted: ["Stopped unexpectedly", "#ffd58a"],
 };
 const MODELS = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
-const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge"];
-const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled"];
+const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page"];
+const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "phone_link"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HISTORY_KEY = "agent-desk.history";
 const HISTORY_MAX = 40;
@@ -52,6 +52,7 @@ const state = {
   steps: 0,            // steps taken for this answer
   question: "",        // what was asked, for the history
   asking: 0,           // id of the action waiting for the user's OK
+  choice: false,       // that wait is a list of apps or windows, not Allow
   draft: { allow: [], commands: [] }, // settings lists while editing
   schedules: [],
   editing: null,       // schedule being edited (id 0 = new)
@@ -128,6 +129,7 @@ function refreshPanel() {
   const hasAnswer = !state.tucked && !state.busy && state.answer.trim().length > 0;
   el.thread.hidden = !hasThread || settingsOpen;
   el.actions.hidden = !hasAnswer || settingsOpen;
+  $("insert").hidden = !!state.messageDraft?.recipient || !!state.localResult;
   el.recover.hidden ||= settingsOpen;
   el.panel.hidden = el.thread.hidden && el.actions.hidden && el.notice.hidden && el.recover.hidden && !settingsOpen;
   el.notch.classList.toggle("settings-open", settingsOpen);
@@ -153,7 +155,7 @@ function readingMs(text) {
 
 function canTuck() {
   const typing = document.activeElement === el.prompt && el.notch.dataset.view === "input";
-  return state.phase === "done" && !state.busy && !state.live && !state.asking && !typing && !state.pinned && !state.speaking &&
+  return state.phase === "done" && !state.busy && !state.live && !state.asking && !state.messageDraft && !typing && !state.pinned && !state.speaking &&
     el.settings.hidden && el.setup.hidden && el.history.hidden && el.notice.hidden;
 }
 
@@ -207,7 +209,37 @@ listen("hover", ({ payload }) => {
 function showNotice(text) {
   el.notice.textContent = text || "";
   el.notice.hidden = !text;
+  if (text && text.startsWith("You switched windows")) pauseForSwitch(el.notice);
   refreshPanel();
+}
+
+// The write was refused because focus moved. The text stays put.
+function pauseForSwitch(parent) {
+  parent.querySelectorAll("[data-switch]").forEach((n) => n.remove());
+  const back = document.createElement("button");
+  back.type = "button";
+  back.dataset.switch = "back";
+  back.textContent = "Return to draft";
+  back.addEventListener("click", () => {
+    invoke("focus");
+    document.querySelector(".draft-editor")?.focus();
+    if (parent === el.notice) showNotice("");
+    else parent.querySelectorAll("[data-switch]").forEach((n) => n.remove());
+  });
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.dataset.switch = "copy";
+  copy.textContent = "Copy";
+  copy.addEventListener("click", async () => {
+    await invoke("copy_text", { text: state.answer });
+    copy.textContent = "Copied";
+  });
+  parent.append(back, copy);
+}
+
+function copyLabel(text) {
+  const node = [...el.copy.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+  if (node) node.textContent = text;
 }
 
 function addMessage(kind, text) {
@@ -239,6 +271,9 @@ function renderAnswer() {
 
 function clearThread() {
   el.thread.innerHTML = "";
+  state.messageDraft = null;
+  state.localResult = false;
+  copyLabel("Copy");
   state.answer = "";
   state.segment = "";
   state.answerNode = null;
@@ -274,6 +309,10 @@ function flash(text) {
 // A `quiet` turn is a live-mode check-in: nothing appears unless the AI
 // actually has something to say.
 function beginTurn(shown, quiet = false) {
+  state.messageDraft = null;
+  state.localResult = false;
+  state.sequence = null;
+  copyLabel("Copy");
   if (state.startFresh) clearThread();
   if (!quiet) showNotice("");
   if (!quiet) closeOverlays();
@@ -290,6 +329,7 @@ function beginTurn(shown, quiet = false) {
   state.answer = "";
   state.segment = "";
   state.asking = 0;
+  state.choice = false;
   state.step = null;
   state.steps = 0;
   state.question = shown;
@@ -376,11 +416,33 @@ function onAction(p) {
     }
     const buttons = document.createElement("div");
     buttons.className = "act-buttons";
-    buttons.innerHTML = `<button class="primary" data-decision="allow">Allow</button>${p.always === false ? "" : '<button data-decision="always">Always allow</button>'}<button data-decision="deny">Don't</button>`;
+    const choices = Array.isArray(p.choices) ? p.choices : [];
+    state.choice = choices.length > 0;
+    if (state.choice) {
+      buttons.setAttribute("role", "group");
+      buttons.setAttribute("aria-label", p.summary || "Choose");
+      choices.forEach((label, i) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.choice = String(i);
+        b.textContent = String(label);
+        buttons.appendChild(b);
+      });
+    } else {
+      buttons.innerHTML = `<button class="primary" data-decision="allow">Allow</button>${p.always === false ? "" : '<button data-decision="always">Always allow</button>'}<button data-decision="deny">Don't</button>`;
+    }
     node.appendChild(buttons);
     state.asking = p.id;
     setPhase("confirm"); // the step itself is in the panel; the question stays on top
+    if (state.choice) {
+      // The notch is not focusable during voice, so take focus for this
+      // decision. Escape then reaches Stop, and Tab reaches the choices.
+      invoke("focus")
+        .then(() => buttons.querySelector("button")?.focus())
+        .catch(() => {});
+    }
   } else {
+    state.choice = false;
     if (state.asking === p.id) state.asking = 0;
     if (p.status === "running") setPhase("acting");
     else if (state.busy) setPhase("thinking");
@@ -443,7 +505,7 @@ function loadHistory() {
 function remember(question, answer, steps) {
   if (!answer.trim()) return;
   const list = loadHistory();
-  list.unshift({ q: question, a: answer.trim(), at: Date.now(), steps });
+  list.unshift({ q: question, a: state.messageDraft ? answer : answer.trim(), at: Date.now(), steps });
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_MAX)));
   } catch {}
@@ -497,7 +559,15 @@ ${item.a}`.toLowerCase().includes(w)));
       await invoke("copy_text", { text: String(item.a || "") });
       copy.textContent = "Copied";
     });
-    tools.append(again, copy);
+    const edit = document.createElement("button");
+    edit.textContent = "Edit request";
+    edit.addEventListener("click", () => {
+      closeHistory();
+      el.prompt.value = item.q || "";
+      growPrompt();
+      focusPrompt();
+    });
+    tools.append(again, copy, edit);
     row.append(tools);
     el.historyList.append(row);
   }
@@ -533,7 +603,7 @@ async function answerAction(id, decision) {
 
 async function send() {
   if (state.busy || !el.settings.hidden) return;
-  const text = el.prompt.value.trim();
+  const text = el.prompt.value;
   el.prompt.value = "";
   growPrompt();
   await askText(text, state.settings.include_screen && state.context.has_screen);
@@ -545,7 +615,8 @@ async function askText(text, withScreen = false) {
   beginTurn(text || "Help with what's on my screen");
   state.turn = Infinity; // hold events until the id is known
   try {
-    adoptTurn(await invoke("ask", { prompt: text, withScreen }));
+    const turn = await invoke("ask", { prompt: text, withScreen });
+    if (state.busy) adoptTurn(turn);
   } catch (err) {
     state.turn = 0;
     fail(String(err));
@@ -556,7 +627,14 @@ function onAiEvent(payload) {
   if (payload.turn > state.turn || state.turn === Infinity) return void state.early.push(payload);
   if (payload.turn !== state.turn) return;
   state.lastEvent = performance.now();
-  if (payload.kind === "delta") {
+  if (payload.kind === "draft") {
+    showDraft(JSON.parse(payload.text));
+  } else if (payload.kind === "delta" && state.messageDraft) {
+    return;
+  } else if (payload.kind === "local" && state.messageDraft) {
+    showNotice(payload.text);
+  } else if (payload.kind === "delta" || payload.kind === "local") {
+    state.localResult = payload.kind === "local";
     state.answer += payload.text;
     state.segment += payload.text;
     if (state.quiet) {
@@ -575,6 +653,7 @@ function onAiEvent(payload) {
   } else if (payload.kind === "done") {
     state.lastActivity = Date.now();
     state.busy = false;
+    state.messageDraft?.ready?.();
     if (state.quiet) {
       // Nothing to add: remove the placeholders and keep the last answer.
       state.quiet.userNode.remove();
@@ -586,21 +665,22 @@ function onAiEvent(payload) {
     } else {
       state.answerNode?.classList.remove("streaming");
       if (state.answerNode && !state.segment.trim()) state.answerNode.remove(); // ended on an action
-      el.stat.textContent = `${modelName()} · ${((performance.now() - state.askedAt) / 1000).toFixed(1)}s`;
+      el.stat.textContent = `${payload.text === "local" ? "On device" : modelName()} · ${((performance.now() - state.askedAt) / 1000).toFixed(1)}s`;
       remember(state.question, state.segment || state.answer, state.steps);
     }
     settleSteps();
+    if (state.sequence) offerSaveSequence();
     rest();
     refreshPanel();
     showCtrlHint();
     morph(); // fit the window exactly now that it has stopped growing
     if (state.phase === "done") scheduleTuck();
-  } else if (payload.kind === "error") {
-    fail(payload.text);
+  } else if (payload.kind === "error" || payload.kind === "uncertain") {
+    fail(payload.text, payload.kind !== "uncertain");
   }
 }
 
-function fail(message) {
+function fail(message, retryable = true) {
   if (state.answerNode && !state.answer) state.answerNode.remove();
   state.answerNode?.classList.remove("streaming");
   state.quiet?.userNode.remove();
@@ -612,7 +692,7 @@ function fail(message) {
   settleSteps();
   const node = addMessage("error", message);
   const question = state.question;
-  if (question && !state.live) {
+  if (question && !state.live && retryable) {
     const retry = document.createElement("button");
     retry.className = "retry";
     retry.textContent = "Try again";
@@ -650,7 +730,7 @@ function sendRegions() {
     const whole = !el.settings.hidden || !el.setup.hidden || !el.history.hidden || el.notch.dataset.view === "input";
     const controls = whole
       ? [notch]
-      : [...el.notch.querySelectorAll("button, #grip, a[href]")].map(box);
+      : [...el.notch.querySelectorAll("button, #grip, a[href], .draft-editor, .msg.ai select")].map(box);
     const regions = {
       notch,
       controls: controls.filter(Boolean),
@@ -781,10 +861,128 @@ async function newChat() {
   focusPrompt();
 }
 
+function offerSaveSequence() {
+  if (!state.sequence || document.getElementById("save-seq")) return;
+  const row = document.createElement("div");
+  row.id = "save-seq";
+  row.className = "msg act";
+  const input = document.createElement("input");
+  input.placeholder = "Name these steps";
+  input.setAttribute("aria-label", "Name these steps");
+  const save = document.createElement("button");
+  save.type = "button";
+  save.textContent = "Save steps";
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      state.settings = await invoke("save_sequence", { name: input.value, steps: state.sequence });
+      state.sequence = null;
+      row.remove();
+      refreshPanel();
+    } catch (err) {
+      showNotice(String(err));
+      save.disabled = false;
+    }
+  });
+  row.append(input, save);
+  el.thread.append(row);
+  refreshPanel();
+  morph();
+}
+
+function showDraft(draft) {
+  state.messageDraft = draft;
+  state.answer = state.segment = draft.body;
+  copyLabel("Copy draft");
+  const node = state.answerNode;
+  node.hidden = false;
+  const label = document.createElement("label");
+  label.textContent = draft.recipient ? "Draft ready in Teams for " + draft.recipient : "Draft";
+  const editor = document.createElement("textarea");
+  editor.className = "draft-editor";
+  editor.rows = 4;
+  editor.value = draft.body;
+  editor.addEventListener("pointerdown", () => invoke("focus"));
+  label.append(editor);
+  node.replaceChildren(label);
+  editor.addEventListener("input", () => {
+    state.answer = state.segment = editor.value;
+    refreshPanel();
+  });
+  if (!draft.recipient) return;
+  const status = document.createElement("div");
+  status.setAttribute("role", "status");
+  const windows = Array.isArray(draft.windows) ? draft.windows : [];
+  const labels = Array.isArray(draft.labels) ? draft.labels : [];
+  if (!windows.length) {
+    status.textContent = "Open the intended Teams conversation and copy your draft.";
+    node.append(status);
+    return;
+  }
+  if (windows.length > 1) status.textContent = "Which " + draft.recipient + "?";
+  const destination = document.createElement("select");
+  destination.setAttribute("aria-label", windows.length > 1 ? "Which " + draft.recipient : "Teams conversation");
+  windows.forEach((entry, i) => {
+    const handle = entry[0];
+    const title = entry[1];
+    const option = new Option(labels[i] || title, String(handle));
+    option.dataset.title = title;
+    destination.add(option);
+  });
+  if (windows.length > 1) destination.selectedIndex = -1;
+  const apply = document.createElement("button");
+  apply.type = "button";
+  apply.className = "small";
+  const reset = () => {
+    apply.dataset.send = "";
+    apply.textContent = "Insert draft";
+    apply.disabled = state.busy || !destination.value || !editor.value.trim();
+    status.querySelectorAll("[data-switch]").forEach((n) => n.remove());
+  };
+  reset();
+  if (draft.verified) {
+    apply.dataset.send = "yes";
+    apply.textContent = "Send to " + draft.recipient;
+  }
+  draft.ready = () => { apply.disabled = !destination.value || !editor.value.trim(); };
+  destination.addEventListener("change", reset);
+  editor.addEventListener("input", reset);
+  apply.addEventListener("click", async () => {
+    const send = apply.dataset.send === "yes";
+    const chosen = destination.selectedOptions[0];
+    apply.disabled = editor.disabled = destination.disabled = true;
+    status.querySelectorAll("[data-switch]").forEach((n) => n.remove());
+    try {
+      status.textContent = await invoke("teams_draft", {
+        turn: state.turn, recipient: draft.recipient, window: Number(destination.value),
+        title: chosen?.dataset.title || chosen?.textContent || "", body: editor.value, send
+      });
+      if (!send) {
+        apply.dataset.send = "yes";
+        apply.textContent = "Send to " + draft.recipient;
+        apply.disabled = false;
+      }
+    } catch (err) {
+      const message = String(err);
+      status.textContent = message;
+      if (message.startsWith("You switched windows")) {
+        apply.dataset.send = "";
+        apply.textContent = "Insert draft";
+        apply.disabled = !destination.value || !editor.value.trim();
+        pauseForSwitch(status);
+      } else if (!send) reset();
+    } finally {
+      editor.disabled = destination.disabled = false;
+      morph();
+    }
+  });
+  node.append(status, destination, apply);
+}
+
 async function insertAnswer() {
-  if (state.busy || !state.answer.trim()) return;
+  if (state.busy || state.messageDraft?.recipient || state.localResult || !state.answer.trim()) return;
   try {
-    await invoke("insert_text", { text: state.answer.trim() });
+    await invoke("insert_text", { text: state.messageDraft ? state.answer : state.answer.trim() });
   } catch (err) {
     showNotice(String(err));
   }
@@ -792,7 +990,7 @@ async function insertAnswer() {
 
 async function copyAnswer() {
   if (!state.answer.trim()) return;
-  await invoke("copy_text", { text: state.answer.trim() });
+  await invoke("copy_text", { text: state.messageDraft ? state.answer : state.answer.trim() });
   flash("Copied");
 }
 
@@ -819,7 +1017,7 @@ async function saveSettings(next) {
 
 async function checkStatus() {
   const st = await invoke("status");
-  showNotice(st.cli_found ? "" : st.detail);
+  showNotice(st.cli_found ? "" : st.detail + " Local app commands and exact drafts are available.");
   for (const opt of el.settings.elements.wake_mode.options) {
     if (opt.value !== "shortcut") opt.disabled = !st.hook_supported;
   }
@@ -835,12 +1033,15 @@ async function openSettings() {
   f.opacity.value = s.opacity;
   showOpacity();
   for (const name of TOGGLES) f[name].checked = s[name];
-  state.draft = { allow: [...(s.always_allow || [])], commands: (s.commands || []).map((c) => ({ ...c })), profiles: { ...(s.browser_profiles || {}) } };
+  state.draft = { allow: [...(s.always_allow || [])], commands: (s.commands || []).map((c) => ({ ...c })), profiles: { ...(s.browser_profiles || {}) }, sequences: (s.sequences || []).map((seq) => ({ ...seq, inputs: { ...(seq.inputs || {}) } })) };
   renderAllowed();
   renderProfiles();
   renderCommands();
+  renderSequences();
   closeScheduleEditor();
   loadSchedules();
+  closePhonePair();
+  loadPhones();
   el.settingsMsg.hidden = true;
   el.settings.hidden = false;
   showProviderFields();
@@ -889,7 +1090,7 @@ function acceleratorFrom(e) {
 // The setup screen asks the app (and through it the CLIs) for the facts:
 // is the tool installed, who is signed in, which models, which speech
 // models are downloaded. Nothing is saved until "Start using Agent Desk".
-const setup = { info: null, models: {}, provider: "claude", modelPick: {} };
+const setup = { info: null, models: {}, provider: "claude", modelPick: {}, page: 0 };
 
 /* ---------- after a crash ---------- */
 
@@ -902,7 +1103,12 @@ async function offerRecovery() {
   state.recovering = r.prompt;
   const mins = Math.round(r.seconds_ago / 60);
   const when = mins < 1 ? "just now" : mins === 1 ? "a minute ago" : `${mins} minutes ago`;
-  $("recover-text").textContent = `Agent Desk closed unexpectedly ${when} while working on this. Continue where it left off?`;
+  $("recover-go").hidden = !!r.check_before_retry || !!r.send_check;
+  $("recover-text").textContent = r.send_check
+    ? `A message to ${r.recipient || "that person"} may have been sent. Check the conversation. It will not be sent again automatically.`
+    : r.check_before_retry
+      ? "A desktop step may already have happened. Check its destination before starting a new request."
+      : `Agent Desk closed unexpectedly ${when} while working on this. Continue where it left off?`;
   el.recover.hidden = false;
   setPhase("interrupted", r.prompt);
   refreshPanel();
@@ -952,6 +1158,7 @@ async function openSetup() {
   const s = state.settings;
   setup.provider = s.provider;
   setup.modelPick = { claude: s.claude_model, codex: s.codex_model };
+  setup.page = 0;
   $("setup-provider").value = s.provider;
   $("setup-actions").checked = s.actions_enabled;
   $("setup-screen").checked = s.include_screen;
@@ -959,9 +1166,32 @@ async function openSetup() {
   $("setup-msg").hidden = true;
   showAccountField();
   el.setup.hidden = false;
+  showSetupPage();
   refreshPanel();
   await invoke("focus");
   checkSetup();
+}
+
+function showSetupPage() {
+  const titles = ["Welcome to Agent Desk", "Set up voice", "Choose what Agent Desk can do"];
+  const intros = [
+    "Use voice, type a request, or ask it to carry out a task on your computer. Set up the parts you want; you can change them later in Settings.",
+    "Voice is optional. Choose a speech model and download it once; typed requests work without a download.",
+    "Review what Agent Desk can access, then finish setup. You can change these choices later in Settings."
+  ];
+  el.setup.querySelectorAll("[data-setup-page]").forEach((page) => {
+    page.hidden = Number(page.dataset.setupPage) !== setup.page;
+  });
+  $("setup-progress").textContent = `Step ${setup.page + 1} of 3`;
+  $("setup-title").textContent = titles[setup.page];
+  $("setup-intro").textContent = intros[setup.page];
+  $("setup-title").focus({ preventScroll: true });
+  $("setup-back").hidden = setup.page === 0;
+  $("setup-next").hidden = setup.page === 2;
+  $("setup-done").hidden = setup.page !== 2;
+  $("setup-later").textContent = setup.page === 0 ? "Later" : "Skip setup";
+  $("setup-msg").hidden = true;
+  $("setup-done").textContent = setup.info?.[setup.provider]?.signed_in ? "Finish setup" : "Finish without AI";
 }
 
 function closeSetup() {
@@ -1012,8 +1242,10 @@ function renderSetupChecks() {
     const plan = cli.plan ? ` · ${cli.plan} plan` : "";
     setCheck("check-account", "yes", `Signed in${cli.account ? " as " + cli.account : ""}${plan}`, `Sign-in kept in ${cli.config_dir}`);
   } else setCheck("check-account", "no", "Not signed in", `Copy the sign-in command, run it in a terminal, then press Check again.`);
-  $("copy-signin").hidden = cli.found && cli.signed_in;
+  $("copy-signin").hidden = !cli.found || cli.signed_in;
   $("copy-signin").dataset.command = cli.sign_in_command;
+  if (!cli.found) $("check-cli").querySelector("small").textContent = `${cli.problem} Install ${name} from its publisher, then check again. You can still finish setup without AI.`;
+  $("setup-done").textContent = cli.signed_in ? "Finish setup" : "Finish without AI";
 }
 
 async function loadModels(provider) {
@@ -1095,7 +1327,7 @@ function setSpeechState(id, st) {
 }
 
 async function finishSetup(save) {
-  const next = { ...state.settings, setup_done: true };
+  const next = { ...state.settings, setup_done: save };
   if (save) {
     next.provider = setup.provider;
     const model = $("setup-model").value;
@@ -1167,6 +1399,47 @@ function renderProfiles() {
     x.addEventListener("click", () => { delete state.draft.profiles[browser]; renderProfiles(); });
     chip.appendChild(x);
     box.appendChild(chip);
+  }
+}
+
+function renderSequences() {
+  const box = $("sequences-list");
+  if (!box) return;
+  box.textContent = "";
+  const list = state.draft.sequences || [];
+  if (!list.length) {
+    box.textContent = "None yet. After a plan finishes, Save steps keeps it here.";
+    return;
+  }
+  for (const seq of list) {
+    const row = document.createElement("div");
+    row.className = "seq-row";
+    const title = document.createElement("div");
+    title.className = "what";
+    title.textContent = seq.name;
+    const fields = document.createElement("div");
+    fields.className = "seq-fields";
+    for (const key of ["app", "recipient", "text"]) {
+      if (!(key in (seq.inputs || {}))) continue;
+      const input = document.createElement("input");
+      input.value = seq.inputs[key];
+      input.setAttribute("aria-label", `${seq.name} ${key}`);
+      input.addEventListener("input", () => (seq.inputs[key] = input.value));
+      fields.append(input);
+    }
+    const run = document.createElement("button");
+    run.type = "button";
+    run.textContent = "Run";
+    run.addEventListener("click", () => invoke("run_sequence", { sequence: seq }).catch((err) => showNotice(String(err))));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.textContent = "Remove";
+    del.addEventListener("click", () => {
+      state.draft.sequences = state.draft.sequences.filter((s) => s !== seq);
+      renderSequences();
+    });
+    row.append(title, fields, run, del);
+    box.append(row);
   }
 }
 
@@ -1332,6 +1605,8 @@ $("copy-signin").addEventListener("click", async () => {
 });
 $("setup-done").addEventListener("click", () => finishSetup(true));
 $("setup-later").addEventListener("click", () => finishSetup(false));
+$("setup-next").addEventListener("click", () => { setup.page = Math.min(2, setup.page + 1); showSetupPage(); });
+$("setup-back").addEventListener("click", () => { setup.page = Math.max(0, setup.page - 1); showSetupPage(); });
 el.settings.elements.provider.addEventListener("change", showProviderFields);
 el.settings.elements.opacity.addEventListener("input", showOpacity);
 $("add-command").addEventListener("click", () => {
@@ -1352,7 +1627,13 @@ $("commands-list").addEventListener("keydown", (e) => e.key === "Enter" && e.pre
 // Allow / Always allow / Don't on an action.
 el.thread.addEventListener("click", (e) => {
   const b = e.target.closest(".act-buttons button");
-  if (b) answerAction(Number(b.closest(".msg.act").dataset.id), b.dataset.decision);
+  if (!b) return;
+  if (b.dataset.choice != null) {
+    b.closest(".act-buttons").querySelectorAll("button").forEach((n) => (n.disabled = true));
+    invoke("pick_local", { index: Number(b.dataset.choice) }).catch((err) => showNotice(String(err)));
+    return;
+  }
+  answerAction(Number(b.closest(".msg.act").dataset.id), b.dataset.decision);
 });
 
 // Clicking the notch's status line switches to typing.
@@ -1391,6 +1672,7 @@ el.settings.addEventListener("submit", async (e) => {
   next.always_allow = [...state.draft.allow];
   next.browser_profiles = { ...state.draft.profiles };
   next.commands = state.draft.commands.map((c) => ({ name: c.name.trim(), command: c.command.trim() })).filter((c) => c.name || c.command);
+  next.sequences = (state.draft.sequences || []).map((seq) => ({ name: seq.name, steps: seq.steps, inputs: { ...seq.inputs } }));
   if (next.dock_edge !== state.settings.dock_edge) next.dock_along = 0.5;
   const warn = (text) => {
     el.settingsMsg.textContent = text;
@@ -1412,8 +1694,14 @@ el.settings.addEventListener("submit", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
+  // A list of apps is not an Allow / Don't question. Escape stops it.
+  if (state.choice && e.key === "Escape" && !ctrl && el.settings.hidden) {
+    e.preventDefault();
+    state.choice = false;
+    return void stop();
+  }
   // A step waiting for the user's OK: Enter allows it, Escape refuses it.
-  if (state.asking && el.settings.hidden && el.notch.dataset.view !== "input" && (e.key === "Enter" || e.key === "Escape") && !ctrl) {
+  if (state.asking && !state.choice && el.settings.hidden && el.notch.dataset.view !== "input" && (e.key === "Enter" || e.key === "Escape") && !ctrl) {
     e.preventDefault();
     return void answerAction(state.asking, e.key === "Enter" ? "allow" : "deny");
   }
@@ -1498,6 +1786,116 @@ new ResizeObserver(morph).observe(el.content);
 listen("ai", ({ payload }) => onAiEvent(payload));
 listen("action", ({ payload }) => onAction(payload));
 listen("schedules-changed", () => !el.settings.hidden && loadSchedules());
+
+/* ---------- phone link ---------- */
+
+async function loadPhones() {
+  const box = $("phone-list");
+  let info = { devices: [] };
+  try { info = (await invoke("phone_info")) || info; } catch {}
+  box.innerHTML = "";
+  if (!info.devices.length) return void (box.textContent = "None yet.");
+  for (const d of info.devices) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = d.name;
+    const x = document.createElement("button");
+    x.type = "button";
+    x.title = "Unlink";
+    x.setAttribute("aria-label", `Unlink ${d.name}`);
+    x.textContent = "×";
+    x.addEventListener("click", async () => { await invoke("phone_unlink", { id: d.id }); loadPhones(); });
+    chip.appendChild(x);
+    box.appendChild(chip);
+  }
+}
+
+function phoneMessage(text) {
+  const m = $("phone-msg");
+  m.textContent = text;
+  m.hidden = !text;
+  refreshPanel();
+}
+
+function closePhonePair() {
+  $("phone-pair").hidden = true;
+  $("phone-add").hidden = false;
+  $("phone-code").hidden = true;
+  $("phone-ask").hidden = true;
+  $("phone-buttons").hidden = false;
+  $("phone-form").hidden = false;
+  $("phone-show").hidden = false;
+  $("phone-pass").value = "";
+  $("phone-pass2").value = "";
+  $("phone-qr").removeAttribute("src");
+  phoneMessage("");
+}
+
+$("phone-add").addEventListener("click", () => {
+  if (!state.settings.phone_link) {
+    el.settingsMsg.textContent = "Turn on Phone link and save first.";
+    el.settingsMsg.hidden = false;
+    refreshPanel();
+    return;
+  }
+  $("phone-pair").hidden = false;
+  $("phone-add").hidden = true;
+  refreshPanel();
+  $("phone-pass").focus();
+});
+
+$("phone-show").addEventListener("click", async () => {
+  const pass = $("phone-pass").value;
+  if (pass.length < 8) return phoneMessage("Use at least 8 characters.");
+  if (pass !== $("phone-pass2").value) return phoneMessage("The two passwords are different.");
+  try {
+    const code = await invoke("phone_pair_start", { password: pass });
+    $("phone-qr").src = "data:image/svg+xml;base64," + btoa(code.svg);
+    $("phone-form").hidden = true;
+    $("phone-show").hidden = true;
+    $("phone-code").hidden = false;
+    $("phone-pass").value = "";
+    $("phone-pass2").value = "";
+    phoneMessage("");
+  } catch (e) {
+    phoneMessage(String(e));
+  }
+});
+
+$("phone-cancel").addEventListener("click", async () => {
+  await invoke("phone_pair_cancel").catch(() => {});
+  closePhonePair();
+});
+
+async function answerPhone(allow) {
+  try {
+    await invoke("phone_pair_answer", { allow });
+    closePhonePair();
+    el.settingsMsg.textContent = allow ? "Linked. You can send tasks from the phone now." : "Not linked.";
+    el.settingsMsg.hidden = false;
+    refreshPanel();
+  } catch (e) {
+    phoneMessage(String(e));
+  }
+  loadPhones();
+}
+$("phone-allow").addEventListener("click", () => answerPhone(true));
+$("phone-deny").addEventListener("click", () => answerPhone(false));
+
+// A phone with the right password wants to link: ask here, at the computer.
+listen("phone-pair", async ({ payload }) => {
+  if (el.settings.hidden) await openSettings();
+  $("phone-pair").hidden = false;
+  $("phone-add").hidden = true;
+  $("phone-form").hidden = true;
+  $("phone-show").hidden = true;
+  $("phone-section").scrollIntoView({ block: "nearest" });
+  $("phone-ask-text").textContent = `Link “${payload.name}” to this computer?`;
+  $("phone-ask").hidden = false;
+  $("phone-code").hidden = true;
+  $("phone-buttons").hidden = true; // Don't is the way out now
+  refreshPanel();
+});
 
 // The overlay was opened (by a tap, a hold, or the tray).
 listen("wake", ({ payload }) => {
@@ -1596,6 +1994,9 @@ listen("speech-progress", ({ payload }) => {
     setSpeechState(model, error ? "none" : "done");
     if (error) $("setup-checking").textContent = error;
   } else setSpeechState(model, pct);
+});
+listen("sequence", ({ payload }) => {
+  state.sequence = payload.steps || null;
 });
 listen("settings-changed", ({ payload }) => {
   state.settings = payload;

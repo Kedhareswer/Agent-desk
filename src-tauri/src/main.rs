@@ -7,11 +7,15 @@ mod backend;
 mod dock;
 mod files;
 mod hotkey;
+mod local;
 mod mcp;
 mod passthrough;
+mod phone;
 mod platform;
 mod pointer;
+mod quick;
 mod recovery;
+mod remote;
 mod schedule;
 mod settings;
 mod setup;
@@ -99,6 +103,9 @@ impl ShotGeom {
 #[derive(Default)]
 struct Snapshot {
     foreground: platform::Foreground,
+    screen_available: bool,
+    /// Taken at wake, while the user is still speaking, so sending does not
+    /// wait for it. Dropped unused when the request is handled on the device.
     shot: Option<platform::RawImage>,
 }
 
@@ -136,6 +143,18 @@ struct App {
     recovered: Mutex<Option<recovery::Pending>>,
     /// Actions waiting for the user's OK, by action id.
     pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<tasks::Decision>>>,
+    desktop: Mutex<()>,
+    /// An open or switch waiting for the user to pick which app or window.
+    local_pick: Mutex<Option<local::PendingPick>>,
+    /// Last on-device open: recognition, dispatch, and window-ready, apart.
+    last_local_timing: Mutex<Option<local::LocalTiming>>,
+    /// Last on-device transcription, in microseconds.
+    last_voice_us: AtomicU64,
+    verified_draft: Mutex<Option<(u64, isize, String, String)>>,
+    preview_turn: AtomicU64,
+    last_teams_send: AtomicU64,
+    /// A Teams send that was started and not confirmed finished.
+    send_notice: Mutex<Option<recovery::PendingSend>>,
     action_ids: AtomicU64,
     /// The user's files or clipboard were read in this conversation, so
     /// links ask first (they could carry the data off).
@@ -146,12 +165,14 @@ struct App {
     target: Mutex<isize>,
     schedules: Mutex<Vec<schedule::Schedule>>,
     /// The last list from find_on_screen, and when it was made.
-    elements: Mutex<(Vec<uia::Element>, Option<Instant>)>,
+    elements: Mutex<(Vec<uia::Element>, Option<Instant>, isize)>,
     /// Where the last screenshot the AI saw sits on screen.
-    shot: Mutex<Option<ShotGeom>>,
+    shot: Mutex<Option<(ShotGeom, isize)>>,
     settings: Mutex<Settings>,
     engine: Engine,
     speech: stt::Transcriber,
+    /// The phone link (off unless turned on in Settings).
+    phone: phone::Phone,
     /// Only one model download at a time.
     model_download: Mutex<()>,
     /// Set while someone is waiting on the model download and wants to see
@@ -164,6 +185,7 @@ struct App {
     /// The speech model the setup screen asked to download, while it runs.
     downloading: Mutex<Option<String>>,
     snapshot: Mutex<Snapshot>,
+    insert_target: Mutex<platform::Foreground>,
     talk: Mutex<Option<Talk>>,
     talk_ids: AtomicU64,
     shortcut_down: Mutex<Option<Instant>>,
@@ -386,7 +408,8 @@ fn capture_context(app: &AppHandle) -> Option<WakeInfo> {
     if let Some(screen) = screen_under_cursor(app, &win) {
         *state.screen.lock().unwrap() = Some(screen);
     }
-    let shot = if include_screen {
+    let screen_available = include_screen && foreground.hwnd != 0;
+    let shot = if screen_available {
         platform::capture_monitor(foreground.hwnd)
     } else {
         None
@@ -394,10 +417,14 @@ fn capture_context(app: &AppHandle) -> Option<WakeInfo> {
     let info = WakeInfo {
         title: foreground.title.clone(),
         process: foreground.process.clone(),
-        has_screen: shot.is_some(),
+        has_screen: screen_available,
         typing: false,
     };
-    *state.snapshot.lock().unwrap() = Snapshot { foreground, shot };
+    *state.snapshot.lock().unwrap() = Snapshot {
+        foreground,
+        screen_available,
+        shot,
+    };
     Some(info)
 }
 
@@ -439,20 +466,23 @@ fn show_overlay(app: &AppHandle, typing: bool, info: Option<WakeInfo>) {
         }
     }
 
-    // Start the AI process now, before the question is ready.
+    // Start the AI process now, while the user is still speaking or typing.
+    // A request handled on the device simply leaves it warm for the next one.
     let app2 = app.clone();
-    std::thread::spawn(move || {
-        let state = app2.state::<App>();
-        let live = is_live(&app2);
-        let s = state.settings.lock().unwrap().clone();
-        state.engine.prewarm(
-            &s.provider,
-            &s.claude_model,
-            &s.claude_path,
-            live,
-            s.actions_enabled,
-        );
-    });
+    std::thread::spawn(move || prewarm(&app2));
+}
+
+fn prewarm(app: &AppHandle) {
+    let state = app.state::<App>();
+    let live = is_live(app);
+    let s = state.settings.lock().unwrap().clone();
+    state.engine.prewarm(
+        &s.provider,
+        &s.claude_model,
+        &s.claude_path,
+        live,
+        s.actions_enabled && !live,
+    );
 }
 
 /// A tap of the wake keys: open to type, or hide if already typing.
@@ -526,6 +556,26 @@ fn glow_mode(app: &AppHandle, mode: Option<&'static str>) {
 /// finished, so it can be continued if the app or the AI process dies
 /// part-way (see recovery.rs).
 fn send_question(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64, String> {
+    let state = app.state::<App>();
+    *state.insert_target.lock().unwrap() = state.snapshot.lock().unwrap().foreground.clone();
+    // An explicit open, launch or switch is carried out here. Anything else,
+    // including "how do I open…" and "open X and explain…", falls through.
+    // The screenshot is taken only on that fall-through, inside send_raw.
+    if !is_live(app) {
+        let started = Instant::now();
+        let saved: Vec<String> = {
+            let s = state.settings.lock().unwrap();
+            s.commands.iter().map(|c| c.name.clone()).collect()
+        };
+        if let Some(quick) = quick::parse(prompt, &saved) {
+            state.snapshot.lock().unwrap().shot = None;
+            return tasks::run_quick(app, quick, false);
+        }
+        if let Some(plan) = local::parse(prompt) {
+            state.snapshot.lock().unwrap().shot = None;
+            return local::run(app, plan, started.elapsed());
+        }
+    }
     send_tracked(app, prompt, prompt, with_screen, false)
 }
 
@@ -548,6 +598,7 @@ fn send_tracked(
         prompt: request.to_string(),
         at: recovery::now(),
         retried,
+        check_before_retry: false,
     };
     {
         let mut task = state.task.lock().unwrap();
@@ -559,6 +610,7 @@ fn send_tracked(
     match &result {
         // Still working on it: remember which answer to wait for.
         Ok(turn) if state.finished_turn.load(Ordering::SeqCst) < *turn => {
+            pending.check_before_retry |= task.as_ref().is_some_and(|t| t.check_before_retry);
             pending.turn = *turn;
             recovery::save(&state.dir, &pending);
             *task = Some(pending);
@@ -593,12 +645,21 @@ fn task_finished(app: &AppHandle, turn: u64) {
 /// more to a fresh process; if that was already the second try, say so.
 fn answer_lost(app: &AppHandle, event: AiEvent) {
     let state = app.state::<App>();
+    let uncertain = state
+        .task
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|p| p.turn == event.turn && p.check_before_retry);
     let again = state
         .task
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|p| p.turn == event.turn && !p.retried)
+        .filter(|p| p.turn == event.turn && !p.retried && !p.check_before_retry)
+        // A scheduled or phone task is never resent unattended: the resend
+        // would be a new turn without the every-step-asks rule.
+        .filter(|_| state.scheduled_turn.load(Ordering::SeqCst) != event.turn)
         .cloned();
     let Some(pending) = again else {
         task_finished(app, event.turn);
@@ -606,7 +667,12 @@ fn answer_lost(app: &AppHandle, event: AiEvent) {
             "main",
             "ai",
             AiEvent {
-                kind: "error",
+                kind: if uncertain { "uncertain" } else { "error" },
+                text: if uncertain {
+                    "A desktop step may already have happened. Check the destination before starting another request.".into()
+                } else {
+                    event.text.clone()
+                },
                 ..event
             },
         );
@@ -616,6 +682,9 @@ fn answer_lost(app: &AppHandle, event: AiEvent) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
+        if app.state::<App>().engine.current_turn() != event.turn {
+            return;
+        }
         let sent = recovery::retry_prompt(&pending.prompt);
         match send_tracked(&app, &pending.prompt, &sent, false, true) {
             Ok(turn) => {
@@ -648,25 +717,33 @@ fn answer_lost(app: &AppHandle, event: AiEvent) {
 fn send_raw(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64, String> {
     let state = app.state::<App>();
     let s = state.settings.lock().unwrap().clone();
-    let (title, process, shot, shot_window) = {
+    let (title, process, shot, early, shot_window) = {
         let mut snap = state.snapshot.lock().unwrap();
         // The screenshot is sent once; follow-up questions rely on the
         // conversation already containing it.
         (
             snap.foreground.title.clone(),
             snap.foreground.process.clone(),
+            std::mem::take(&mut snap.screen_available),
             snap.shot.take(),
             snap.foreground.hwnd,
         )
     };
-    let jpeg = if with_screen {
-        shot.and_then(|img| {
-            let geom = ShotGeom::new(platform::monitor_origin(shot_window), img.width, img.height);
-            let jpeg = platform::to_jpeg(img, SHOT_MAX_EDGE)?;
-            // The AI may click at x/y in this picture.
-            *state.shot.lock().unwrap() = Some(geom);
-            Some(jpeg)
-        })
+    let front = platform::foreground().hwnd;
+    let ours = overlay(app).map(|w| own_hwnd(&w)).unwrap_or(0);
+    *state.shot.lock().unwrap() = None;
+    let jpeg = if with_screen && s.include_screen && shot && (front == shot_window || front == ours)
+    {
+        early
+            .or_else(|| platform::capture_monitor(shot_window))
+            .and_then(|img| {
+                let geom =
+                    ShotGeom::new(platform::monitor_origin(shot_window), img.width, img.height);
+                let jpeg = platform::to_jpeg(img, SHOT_MAX_EDGE)?;
+                // The AI may click at x/y in this picture.
+                *state.shot.lock().unwrap() = Some((geom, shot_window));
+                Some(jpeg)
+            })
     } else {
         None
     };
@@ -674,7 +751,7 @@ fn send_raw(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64, Str
     let live = is_live(app);
     let tools = s.actions_enabled && !live;
     // A new request may act on the window the user came from.
-    *state.target.lock().unwrap() = 0;
+    *state.target.lock().unwrap() = shot_window;
     let mut text = String::new();
     if !title.is_empty() || !process.is_empty() {
         text.push_str(&format!("[Active window: {title} ({process})]\n"));
@@ -687,6 +764,7 @@ fn send_raw(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64, Str
         ));
     }
     if jpeg.is_some() {
+        state.private_data.store(true, Ordering::SeqCst);
         text.push_str("[A screenshot of my screen is attached.]\n");
     }
     let request = prompt.trim();
@@ -833,7 +911,11 @@ fn finish_talk(app: &AppHandle, talk: Talk, held_ms: u64) {
         }
         prepare_speech(app, true)?;
         phase(app, "transcribing", "");
+        let heard = Instant::now();
         let text = state.speech.transcribe(&samples)?;
+        state
+            .last_voice_us
+            .store(heard.elapsed().as_micros() as u64, Ordering::SeqCst);
         if text.is_empty() {
             return Err(
                 "I couldn't make out any words. Try again a little closer to the microphone."
@@ -1155,6 +1237,7 @@ fn save_settings(
     settings.save(&state.dir)?;
     *state.settings.lock().unwrap() = settings.clone();
     let warning = apply_settings(&app, &settings);
+    phone::apply(&app);
     // Applying settings re-registers shortcuts, which drops the insert key.
     if overlay(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
         if let Ok(sc) = INSERT_SHORTCUT.parse::<Shortcut>() {
@@ -1308,26 +1391,50 @@ fn ask(app: AppHandle, prompt: String, with_screen: bool) -> Result<u64, String>
 }
 
 #[tauri::command(async)]
-fn stop(app: AppHandle, state: State<App>) {
+fn stop(app: AppHandle) {
+    halt(&app);
+}
+
+/// Stop whatever is running: the answer, any question waiting for an OK,
+/// and the glow and pointer. Also used when a phone says Stop.
+fn halt(app: &AppHandle) {
+    let state = app.state::<App>();
     tasks::deny_all(&state);
+    local::cancel(&state);
     state.engine.stop();
-    task_finished(&app, u64::MAX);
-    working(&app, false);
+    task_finished(app, u64::MAX);
+    working(app, false);
+    phone::stopped_here(app);
 }
 
 /// A request left unfinished when the app last closed, offered once.
 #[derive(Serialize)]
 struct Recovered {
     prompt: String,
+    check_before_retry: bool,
     seconds_ago: u64,
+    send_check: bool,
+    recipient: String,
 }
 
 #[tauri::command]
 fn take_recovery(state: State<App>) -> Option<Recovered> {
+    if let Some(send) = state.send_notice.lock().unwrap().clone() {
+        return Some(Recovered {
+            prompt: format!("Message to {}", send.recipient),
+            check_before_retry: true,
+            seconds_ago: recovery::now().saturating_sub(send.at),
+            send_check: true,
+            recipient: send.recipient,
+        });
+    }
     let pending = state.recovered.lock().unwrap().clone()?;
     Some(Recovered {
+        check_before_retry: pending.check_before_retry,
         seconds_ago: recovery::now().saturating_sub(pending.at),
         prompt: pending.prompt,
+        send_check: false,
+        recipient: String::new(),
     })
 }
 
@@ -1341,6 +1448,9 @@ fn resume_task(app: AppHandle) -> Result<u64, String> {
         .unwrap()
         .take()
         .ok_or("There is nothing to continue.")?;
+    if pending.check_before_retry {
+        return Err("A desktop step may already have happened. Check the destination before starting a new request.".into());
+    }
     capture_context(&app);
     let sent = recovery::resume_prompt(&pending.prompt);
     send_tracked(&app, &pending.prompt, &sent, true, false)
@@ -1349,23 +1459,21 @@ fn resume_task(app: AppHandle) -> Result<u64, String> {
 #[tauri::command]
 fn dismiss_recovery(state: State<App>) {
     state.recovered.lock().unwrap().take();
+    if state.send_notice.lock().unwrap().take().is_some() {
+        recovery::clear_send(&state.dir);
+    }
 }
 
 #[tauri::command(async)]
 fn new_chat(app: AppHandle, state: State<App>) {
+    local::cancel(&state);
     task_finished(&app, u64::MAX);
-    let live = is_live(&app);
+    state.verified_draft.lock().unwrap().take();
     tasks::deny_all(&state);
     tasks::forget_conversation(&state);
     state.engine.new_chat();
-    let s = state.settings.lock().unwrap().clone();
-    state.engine.prewarm(
-        &s.provider,
-        &s.claude_model,
-        &s.claude_path,
-        live,
-        s.actions_enabled,
-    );
+    phone::stopped_here(&app);
+    prewarm(&app);
 }
 
 #[tauri::command]
@@ -1403,15 +1511,34 @@ fn copy_text(text: String) -> Result<(), String> {
 /// Paste the answer into the app the user came from.
 #[tauri::command(async)]
 fn insert_text(app: AppHandle, state: State<App>, text: String) -> Result<(), String> {
+    let _desktop = state
+        .desktop
+        .try_lock()
+        .map_err(|_| "A desktop action is in progress.")?;
+    let expected = state.insert_target.lock().unwrap().clone();
+    let target = expected.hwnd;
+    if target != 0
+        && !platform::list_windows()
+            .iter()
+            .any(|(h, t, p)| *h == target && t == &expected.title && p == &expected.process)
+    {
+        return Err("The original destination changed. Your draft is available to copy.".into());
+    }
+    let front = platform::foreground().hwnd;
+    let ours = overlay(&app).map(|w| own_hwnd(&w)).unwrap_or(0);
+    if front != ours && front != target {
+        return Err("You switched windows. Your draft is still here.".into());
+    }
     copy_text(text)?;
-    let target = state.snapshot.lock().unwrap().foreground.hwnd;
-    hide_overlay(&app);
     if target == 0 {
         return Err(
             "Copied to the clipboard. Pasting into other apps works on Windows only.".into(),
         );
     }
-    platform::paste_into(target);
+    if !platform::paste_into(target) {
+        return Err("Could not confirm keyboard focus. Your draft is on the clipboard.".into());
+    }
+    hide_overlay(&app);
     Ok(())
 }
 
@@ -1697,6 +1824,8 @@ fn main() {
             focus,
             copy_text,
             insert_text,
+            local::teams_draft,
+            local::pick_local,
             setup_info,
             list_models,
             download_speech,
@@ -1705,6 +1834,13 @@ fn main() {
             tasks::save_schedule,
             tasks::delete_schedule,
             tasks::run_schedule_now,
+            tasks::save_sequence,
+            tasks::run_sequence,
+            phone::phone_info,
+            phone::phone_pair_start,
+            phone::phone_pair_answer,
+            phone::phone_pair_cancel,
+            phone::phone_unlink,
             passthrough::set_hit_regions
         ])
         .setup(|app| {
@@ -1718,6 +1854,8 @@ fn main() {
             let leftover = recovery::load(&dir);
             recovery::clear(&dir);
             let leftover = leftover.filter(|p| recovery::worth_offering(p, recovery::now()));
+            let send_notice =
+                recovery::load_send(&dir).filter(|s| recovery::send_is_recent(s, recovery::now()));
 
             let emitter = handle.clone();
             let emit: Arc<dyn Fn(AiEvent) + Send + Sync> = Arc::new(move |event| {
@@ -1733,15 +1871,24 @@ fn main() {
             });
             app.manage(App {
                 pending: Mutex::new(HashMap::new()),
+                desktop: Mutex::new(()),
+                local_pick: Mutex::new(None),
+                last_local_timing: Mutex::new(None),
+                last_voice_us: AtomicU64::new(0),
+                verified_draft: Mutex::new(None),
+                preview_turn: AtomicU64::new(0),
+                last_teams_send: AtomicU64::new(0),
+                send_notice: Mutex::new(send_notice),
                 action_ids: AtomicU64::new(0),
                 private_data: AtomicBool::new(false),
                 scheduled_turn: AtomicU64::new(0),
                 target: Mutex::new(0),
                 schedules: Mutex::new(schedule::load(&dir)),
-                elements: Mutex::new((Vec::new(), None)),
+                elements: Mutex::new((Vec::new(), None, 0)),
                 shot: Mutex::new(None),
                 engine: Engine::new(dir.clone(), emit),
                 speech: stt::Transcriber::default(),
+                phone: phone::Phone::new(&dir),
                 model_download: Mutex::new(()),
                 show_download: AtomicBool::new(false),
                 download_pct: AtomicU8::new(0),
@@ -1749,6 +1896,7 @@ fn main() {
                 dir: dir.clone(),
                 settings: Mutex::new(settings.clone()),
                 snapshot: Mutex::new(Snapshot::default()),
+                insert_target: Mutex::new(platform::Foreground::default()),
                 talk: Mutex::new(None),
                 talk_ids: AtomicU64::new(0),
                 shortcut_down: Mutex::new(None),
@@ -1772,6 +1920,7 @@ fn main() {
             watch_for_updates(handle.clone());
             tasks::start_server(&handle);
             tasks::watch_schedules(handle.clone());
+            phone::install(&handle);
 
             // Gestures arrive on the keyboard hook thread, which must return
             // at once. They are handled on one worker thread, strictly in

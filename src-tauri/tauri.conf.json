@@ -43,6 +43,7 @@
       },
       {
         "label": "pointer",
+        "create": false,
         "title": "Agent Desk pointer",
         "url": "pointer.html",
         "width": 120,

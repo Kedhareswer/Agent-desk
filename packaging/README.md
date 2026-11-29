@@ -71,3 +71,12 @@ versions.
   SmartScreen asks users to confirm. Code signing would remove that and is
   needed for a smooth winget and Chocolatey review.
 - Pre-release tags (`v1.2.3-beta.1`) only publish to GitHub Releases.
+
+## Phone page (GitHub Pages, one time)
+
+The phone link's QR code opens `https://<owner>.github.io/Agent-desk/remote/`
+(the default in `src-tauri/src/remote.rs`, `DEFAULT_PAGE`, and in Settings →
+Advanced → Phone page). It is the static page in `docs/remote/`. Turn it on
+once: repository **Settings → Pages → Build and deployment → Deploy from a
+branch**, branch `main`, folder `/docs`. Nothing else is needed; the page has
+no build step. If the repository moves, change `DEFAULT_PAGE` to match.
