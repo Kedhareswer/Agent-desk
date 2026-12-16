@@ -69,19 +69,22 @@
 
           <div id="setup" hidden>
             <div class="setup-head wide">
-              <h2>Welcome to Agent Desk</h2>
-              <p>Set it up once. Everything here can be changed later in Settings, or from the tray under <b>Setup and guide</b>.</p>
+              <p class="setup-progress" id="setup-progress" aria-live="polite">Step 1 of 3</p>
+              <h2 id="setup-title" tabindex="-1">Welcome to Agent Desk</h2>
+              <p id="setup-intro">Use voice, type a request, or ask it to carry out a task on your computer. Set up the parts you want; you can change them later in Settings.</p>
             </div>
 
+            <div class="setup-page" data-setup-page="0">
             <section class="wide">
-              <h3>1 · Your AI subscription</h3>
+              <h3>AI answers and task planning</h3>
+              <p class="setup-copy">Agent Desk can answer questions and plan multi-step tasks using one CLI you already use. It does not include an AI subscription. With computer actions enabled, simple requests such as opening an app can run locally without AI.</p>
               <label>Use
                 <select id="setup-provider">
                   <option value="claude">Claude (your Claude Code sign-in)</option>
                   <option value="codex">ChatGPT (your Codex CLI sign-in)</option>
                 </select>
               </label>
-              <div class="check" id="check-cli"><span class="dot"></span><div><b>Command-line tool</b><small></small></div></div>
+              <div class="check" id="check-cli"><span class="dot"></span><div><b>Command-line app</b><small></small></div></div>
               <div class="check" id="check-account"><span class="dot"></span><div><b>Signed in</b><small></small></div>
                 <button type="button" id="copy-signin" class="small" title="Copy the command, paste it into a terminal, sign in, then press Check again">Copy sign-in command</button></div>
               <label>Account folder <small>Optional. Agent Desk will use only the sign-in kept in this folder, every time. Leave empty for your usual sign-in.</small>
@@ -93,36 +96,43 @@
               </label>
               <div class="row"><button type="button" id="setup-check" class="small">Check again</button><span id="setup-checking" class="muted"></span></div>
             </section>
+            </div>
 
+            <div class="setup-page" data-setup-page="1" hidden>
             <section class="wide">
-              <h3>2 · Voice (runs on this computer)</h3>
+              <h3>Voice input</h3>
+              <p class="setup-copy">Speech is transcribed on this computer. Download one model once to use voice; typed requests work without it. If the microphone cannot start, check Windows microphone privacy settings. The model size is the download size.</p>
               <div id="speech-list"></div>
             </section>
+            </div>
 
+            <div class="setup-page" data-setup-page="2" hidden>
             <section class="wide">
-              <h3>3 · How to use it</h3>
+              <h3>What Agent Desk can do</h3>
               <ul class="guide">
-                <li><kbd>Ctrl</kbd> + <kbd>Alt</kbd> <b>hold</b>: talk, let go to send. A quick <b>tap</b> opens this notch to type.</li>
-                <li><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd>: work with me (live mode) follows a call and helps when it can.</li>
-                <li><kbd>Ctrl</kbd> + <kbd>Enter</kbd>: paste the answer into the app you were in. <kbd>Esc</kbd> stops or hides.</li>
-                <li><b>Do things:</b> “open Chrome and go to GitHub”, “attach the report from Documents and send it to my team in Teams”. Every step shows here; sending, deleting, buying or running something waits for your OK.</li>
-                <li><b>Schedules:</b> “every weekday at 9 open my calendar and summarise today”, “remind me at 5 to send the report”.</li>
-                <li>The gear (hover the notch) opens Settings. Drag the notch by its top strip to any screen edge.</li>
+                <li><b>Ask:</b> hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd> and speak, or tap the keys to type. Answers can be copied or pasted with <kbd>Ctrl</kbd> + <kbd>Enter</kbd>.</li>
+                <li><b>Act:</b> ask it to open an app, find information, or draft text in another app. You see each step. It asks before sending, deleting, buying, or other consequential actions.</li>
+                <li><b>Live mode:</b> <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> follows a call. It can hear computer audio and other people; tell them and get consent where required.</li>
+                <li><b>Schedules:</b> schedule a reminder or task. They run while Agent Desk is open; turn on start with Windows if you want schedules after a restart.</li>
+                <li>Your request is sent to the selected AI provider. The current screen is included only if you enable screenshots. Settings and saved history stay on this computer.</li>
               </ul>
             </section>
 
             <section class="wide">
-              <h3>4 · Options</h3>
-              <label class="switch"><input type="checkbox" id="setup-actions"><span>Let Agent Desk act on this computer</span></label>
-              <label class="switch"><input type="checkbox" id="setup-screen"><span>Send a screenshot with each new question</span></label>
-              <label class="switch"><input type="checkbox" id="setup-autostart"><span>Start with Windows (needed for schedules)</span></label>
+              <h3>Choose what it can access</h3>
+              <label class="switch"><input type="checkbox" id="setup-actions"><span>Allow computer actions <small>Open apps, read visible controls, click and type. Confirmations still apply to sensitive actions. Change this any time in Settings.</small></span></label>
+              <label class="switch"><input type="checkbox" id="setup-screen"><span>Share a screenshot with AI requests <small>The current screen is sent to your selected AI provider for context. Turn this off to keep screen images out of requests.</small></span></label>
+              <label class="switch"><input type="checkbox" id="setup-autostart"><span>Start Agent Desk with Windows <small>Keeps schedules available after sign-in.</small></span></label>
             </section>
+            </div>
 
             <div id="setup-msg" class="wide" hidden></div>
             <div class="row wide">
+              <button type="button" id="setup-back" hidden>Back</button>
               <span class="spacer"></span>
               <button type="button" id="setup-later">Later</button>
-              <button type="button" id="setup-done" class="primary">Start using Agent Desk</button>
+              <button type="button" id="setup-next" class="primary">Continue</button>
+              <button type="button" id="setup-done" class="primary" hidden>Finish setup</button>
             </div>
           </div>
 
@@ -193,6 +203,14 @@
               <label>Transparency <output id="opacity-out"></output>
                 <input type="range" name="opacity" min="0.3" max="1" step="0.05">
               </label>
+              <label>Pointer speed
+                <select name="pointer_speed">
+                  <option value="slow">Slow (easier to follow)</option>
+                  <option value="normal">Normal</option>
+                  <option value="fast">Fast</option>
+                </select>
+                <small>How quickly Agent Desk's own pointer moves while it works.</small>
+              </label>
             </section>
             <section>
               <h3>Behaviour</h3>
@@ -215,6 +233,8 @@
               <div class="sub">Saved commands <small>The AI can run only these, by name, after you allow it.</small></div>
               <div id="commands-list"></div>
               <div><button type="button" id="add-command" class="small">Add command</button></div>
+              <div class="sub">Saved steps <small>Run again with the app, person, and text filled in here. They are looked up each time, not remembered as a window.</small></div>
+              <div id="sequences-list"></div>
             </section>
             <section class="wide" id="schedules-section">
               <h3>Schedules</h3>
@@ -246,11 +266,40 @@
               </div>
               <div><button type="button" id="add-schedule" class="small">Add schedule</button></div>
             </section>
+            <section class="wide" id="phone-section">
+              <h3>Phone link</h3>
+              <label class="switch"><input type="checkbox" name="phone_link"><span>Take tasks from my phone, from anywhere</span></label>
+              <small>Messages travel through a relay, end-to-end encrypted: it only sees scrambled data. Every step a phone asks for waits for your OK on the phone. While this is off there is no network traffic at all.</small>
+              <div class="sub">Linked phones</div>
+              <div id="phone-list" class="chips"></div>
+              <div id="phone-pair" hidden>
+                <div id="phone-form" class="two">
+                  <label>Pairing password <input id="phone-pass" type="password" autocomplete="new-password" spellcheck="false"></label>
+                  <label>Same again <input id="phone-pass2" type="password" autocomplete="new-password" spellcheck="false"></label>
+                </div>
+                <div id="phone-code" hidden>
+                  <img id="phone-qr" width="240" height="240" alt="Pairing code. Scan it with your phone's camera.">
+                  <small>Scan with your phone's camera, then type the same password on the phone. The code works for 10 minutes, once.</small>
+                </div>
+                <div id="phone-ask" class="phone-ask" hidden><span id="phone-ask-text"></span><span class="spacer"></span><button type="button" id="phone-deny">Don't</button><button type="button" id="phone-allow" class="primary">Allow</button></div>
+                <div id="phone-msg" hidden></div>
+                <div class="row" id="phone-buttons">
+                  <span class="spacer"></span>
+                  <button type="button" id="phone-cancel">Cancel</button>
+                  <button type="button" id="phone-show" class="primary">Show code</button>
+                </div>
+              </div>
+              <div><button type="button" id="phone-add" class="small">Link a phone</button></div>
+            </section>
             <details class="wide">
               <summary>Advanced</summary>
               <div class="two">
                 <label>Path to claude <input name="claude_path" placeholder="Found automatically"></label>
                 <label>Path to codex <input name="codex_path" placeholder="Found automatically"></label>
+              </div>
+              <div class="two">
+                <label>Phone relay <input name="phone_relay" placeholder="https://ntfy.sh" spellcheck="false"></label>
+                <label>Phone page <input name="phone_page" spellcheck="false"></label>
               </div>
             </details>
             <div id="settings-msg" class="wide" hidden></div>

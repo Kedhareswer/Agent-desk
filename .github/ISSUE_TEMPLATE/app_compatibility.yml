@@ -1,0 +1,70 @@
+name: App does not work with Agent Desk
+description: Agent Desk could not find, click, type into or read something in a particular app or website.
+labels: [app-compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Agent Desk works in other apps through Windows UI Automation, and every app is a little different.
+        Reports like this are how it gets better. Please leave out anything private.
+  - type: input
+    id: app
+    attributes:
+      label: Which app or website?
+      description: The name, and the version if you know it. For a website, also the browser.
+      placeholder: "Slack 4.41 / outlook.office.com in Edge"
+    validations:
+      required: true
+  - type: textarea
+    id: asked
+    attributes:
+      label: What did you ask for?
+      description: The words you said or typed, as closely as you remember.
+      placeholder: "Reply to the last message saying I'll be ten minutes late"
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: The steps the notch showed, where it stopped, and the exact words of any error.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it go wrong?
+      multiple: true
+      options:
+        - It could not find a button, box or link
+        - It clicked or typed in the wrong place
+        - It clicked, but nothing happened
+        - Typing went wrong (missing text, wrong box, sent too early)
+        - Scrolling or dragging did not work
+        - It was much slower than expected
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Agent Desk version
+      description: Shown in the tray menu.
+      placeholder: "0.1.7"
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: AI provider
+      options: [Claude, Codex]
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: A screenshot of the app (with private parts covered) helps a lot.

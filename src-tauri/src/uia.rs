@@ -216,8 +216,9 @@ mod imp {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_LBUTTON, VK_RBUTTON,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL,
+        VK_LBUTTON, VK_RBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetWindowRect, SetCursorPos,
@@ -265,7 +266,9 @@ mod imp {
             for i in 0..n {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let ct = e.CurrentControlType().map(|c| c.0).unwrap_or(0);
-                if super::kind_name(ct).is_none() {
+                if super::kind_name(ct).is_none()
+                    || e.CurrentIsPassword().map_or(true, |v| v.as_bool())
+                {
                     continue;
                 }
                 let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
@@ -286,6 +289,110 @@ mod imp {
         }
     }
 
+    pub fn teams_composer(
+        window: isize,
+        body: &str,
+        send: bool,
+        previous: &str,
+        valid: impl Fn() -> Result<(), String>,
+        on_submit: impl Fn(),
+    ) -> Result<String, String> {
+        let uia = automation()?;
+        unsafe {
+            let root = uia
+                .ElementFromHandle(HWND(window as *mut _))
+                .map_err(|e| e.to_string())?;
+            let all = root
+                .FindAll(
+                    TreeScope_Descendants,
+                    &uia.CreateTrueCondition().map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut editors = Vec::new();
+            let mut buttons = Vec::new();
+            for i in 0..all.Length().unwrap_or(0).min(4000) {
+                let Ok(e) = all.GetElement(i) else { continue };
+                if !e.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
+                    || !e.CurrentIsOffscreen().is_ok_and(|b| !b.as_bool())
+                {
+                    continue;
+                }
+                let name = e
+                    .CurrentName()
+                    .map(|s| s.to_string().to_lowercase())
+                    .unwrap_or_default();
+                let kind = e.CurrentControlType().map(|t| t.0).unwrap_or(0);
+                if kind == 50004
+                    && ["type a message", "type a message here", "message"].contains(&name.as_str())
+                    && e.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
+                {
+                    editors.push(e);
+                } else if send
+                    && kind == 50000
+                    && ["send", "send (ctrl+enter)"].contains(&name.as_str())
+                {
+                    buttons.push(e);
+                }
+            }
+            let [editor] = editors.as_slice() else {
+                return Err("Could not identify one writable Teams composer. Your draft is available to copy.".into());
+            };
+            let value = editor.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_|"This Teams editor does not expose a verifiable value. Copy the draft into the conversation.")?;
+            let read = || {
+                value
+                    .CurrentValue()
+                    .map(|v| v.to_string().replace("\r\n", "\n"))
+                    .map_err(|e| e.to_string())
+            };
+            if send {
+                let [button] = buttons.as_slice() else {
+                    return Err("Open the conversation and use its Send button.".into());
+                };
+                let invoke = button
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .map_err(|e| e.to_string())?;
+                valid()?;
+                crate::local::composer_gate(&read()?, previous, body, true)?;
+                // The window and the text, again, in the moment before the press.
+                valid()?;
+                on_submit();
+                invoke.Invoke().map_err(|_| {
+                    "Delivery is uncertain. Check the conversation before trying again."
+                })?;
+                return Ok("Send requested. Check the conversation for delivery.".into());
+            }
+            valid()?;
+            crate::local::composer_gate(&read()?, previous, body, false)?;
+            valid()?;
+            value
+                .SetValue(&windows::core::BSTR::from(body))
+                .map_err(|e| e.to_string())?;
+            valid()?;
+            if read()? != crate::local::normalize_draft(body) {
+                return Err(
+                    "Insertion could not be verified. Check the conversation before retrying."
+                        .into(),
+                );
+            }
+            Ok("Draft verified in Teams.".into())
+        }
+    }
+
+    pub fn focused_at(x: i32, y: i32) -> bool {
+        physical_pixels();
+        let Ok(uia) = automation() else { return false };
+        unsafe {
+            let Ok(target) = uia.ElementFromPoint(POINT { x, y }) else {
+                return false;
+            };
+            let Ok(focused) = uia.GetFocusedElement() else {
+                return false;
+            };
+            uia.CompareElements(&target, &focused)
+                .is_ok_and(|same| same.as_bool())
+        }
+    }
+
     /// The name and kind of whatever is under a screen point.
     pub fn element_at(x: i32, y: i32) -> Option<(String, &'static str)> {
         physical_pixels();
@@ -295,6 +402,18 @@ mod imp {
             let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
             let kind = super::kind_name(e.CurrentControlType().ok()?.0).unwrap_or("area");
             Some((name, kind))
+        }
+    }
+
+    /// The rectangle (left, top, right, bottom) of whatever is under a
+    /// screen point, for outlining it.
+    pub fn rect_at(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+        physical_pixels();
+        let uia = automation().ok()?;
+        unsafe {
+            let e = uia.ElementFromPoint(POINT { x, y }).ok()?;
+            let r = e.CurrentBoundingRectangle().ok()?;
+            (r.right > r.left && r.bottom > r.top).then_some((r.left, r.top, r.right, r.bottom))
         }
     }
 
@@ -429,6 +548,40 @@ mod imp {
         }
     }
 
+    /// Press the left button at one point, move to another and let go,
+    /// then put the user's cursor back. A drag cannot be done without the
+    /// real cursor; it is away for about a third of a second. The button
+    /// is always released, whatever happens in between.
+    pub fn drag(from: (i32, i32), to: (i32, i32)) {
+        physical_pixels();
+        // Apps start a drag only once they see the mouse really move, so
+        // each position is followed by a (zero) move event.
+        let nudge = || unsafe {
+            SendInput(&[mouse(MOUSEEVENTF_MOVE, 0)], size_of::<INPUT>() as i32);
+        };
+        unsafe {
+            let mut home = POINT::default();
+            let _ = GetCursorPos(&mut home);
+            let _ = SetCursorPos(from.0, from.1);
+            nudge();
+            sleep(Duration::from_millis(30));
+            SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)], size_of::<INPUT>() as i32);
+            sleep(Duration::from_millis(60));
+            const STEPS: i32 = 12;
+            for i in 1..=STEPS {
+                let x = from.0 + (to.0 - from.0) * i / STEPS;
+                let y = from.1 + (to.1 - from.1) * i / STEPS;
+                let _ = SetCursorPos(x, y);
+                nudge();
+                sleep(Duration::from_millis(15));
+            }
+            sleep(Duration::from_millis(60));
+            SendInput(&[mouse(MOUSEEVENTF_LEFTUP, 0)], size_of::<INPUT>() as i32);
+            sleep(Duration::from_millis(35));
+            let _ = SetCursorPos(home.x, home.y);
+        }
+    }
+
     /// Scroll where the cursor is: positive `lines` goes down / right.
     pub fn scroll(lines: i32, horizontal: bool) {
         let input = if horizontal {
@@ -549,7 +702,23 @@ mod imp {
     ) -> Result<Vec<Element>, String> {
         Err("Reading the screen works on Windows only.".into())
     }
+    pub fn teams_composer(
+        _: isize,
+        _: &str,
+        _: bool,
+        _: &str,
+        _: impl Fn() -> Result<(), String>,
+        _: impl Fn(),
+    ) -> Result<String, String> {
+        Err("Teams drafting requires Windows.".into())
+    }
+    pub fn focused_at(_x: i32, _y: i32) -> bool {
+        false
+    }
     pub fn element_at(_x: i32, _y: i32) -> Option<(String, &'static str)> {
+        None
+    }
+    pub fn rect_at(_x: i32, _y: i32) -> Option<(i32, i32, i32, i32)> {
         None
     }
     pub fn cursor_pos() -> (i32, i32) {
@@ -574,6 +743,7 @@ mod imp {
         act()
     }
     pub fn click(_right: bool, _double: bool) {}
+    pub fn drag(_from: (i32, i32), _to: (i32, i32)) {}
     pub fn scroll(_lines: i32, _horizontal: bool) {}
     pub fn pdf_pages(_path: &str, _max_pages: u32) -> Result<(u32, Vec<Vec<u8>>), String> {
         Err("Reading PDFs works on Windows only.".into())

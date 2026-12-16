@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="referrer" content="no-referrer">
+  <!-- Nothing is loaded from anywhere else. Connections go only to the relay. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Agent Desk</title>
+  <link rel="stylesheet" href="remote.css">
+  <script type="module" src="remote.js"></script>
+</head>
+<body>
+  <main id="app" aria-live="polite">
+    <header class="top">
+      <div class="brand"><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Agent Desk</div>
+      <div class="status" id="status" hidden><span class="dot"></span><span id="status-text"></span></div>
+    </header>
+
+    <!-- Opened without a pairing code and nothing linked yet. -->
+    <section id="view-none" class="view" hidden>
+      <h1>Link your phone</h1>
+      <p class="lead">On your computer, open Agent Desk's Settings, turn on <b>Phone link</b> and choose <b>Link a phone</b>. Then scan the code with this phone's camera.</p>
+    </section>
+
+    <!-- Opened from the pairing code. -->
+    <form id="view-link" class="view" hidden autocomplete="off">
+      <h1>Link this phone</h1>
+      <p class="lead">Type the pairing password you chose on the computer. It never leaves this phone.</p>
+      <label>Name for this phone <input id="link-name" maxlength="40" spellcheck="false"></label>
+      <label>Pairing password <input id="link-pass" type="password" autocomplete="current-password" spellcheck="false"></label>
+      <p class="msg" id="link-msg" hidden></p>
+      <button class="primary" id="link-go" type="submit">Link</button>
+    </form>
+
+    <!-- Linked, but the key is still locked by the password. -->
+    <form id="view-lock" class="view" hidden autocomplete="off">
+      <h1>Unlock</h1>
+      <p class="lead">Your pairing password unlocks this phone's key.</p>
+      <label>Pairing password <input id="lock-pass" type="password" autocomplete="current-password" spellcheck="false"></label>
+      <p class="msg" id="lock-msg" hidden></p>
+      <button class="primary" id="lock-go" type="submit">Unlock</button>
+    </form>
+
+    <!-- Ready. -->
+    <section id="view-main" class="view" hidden>
+      <form id="ask" autocomplete="off">
+        <label class="sr" for="task">What should your computer do?</label>
+        <textarea id="task" rows="3" maxlength="4000" placeholder="What should your computer do?"></textarea>
+        <button class="primary" id="send" type="submit">Send</button>
+      </form>
+
+      <article id="task-card" class="card" hidden>
+        <p class="asked" id="card-asked"></p>
+        <p class="step" id="card-step" hidden></p>
+        <div class="confirm" id="card-confirm" hidden>
+          <p class="confirm-title">Needs your OK</p>
+          <p class="confirm-what" id="confirm-what"></p>
+          <pre class="confirm-detail" id="confirm-detail"></pre>
+          <div class="pair">
+            <button type="button" id="confirm-no">Don't</button>
+            <button type="button" class="primary" id="confirm-yes">Allow</button>
+          </div>
+        </div>
+        <p class="answer" id="card-answer" hidden></p>
+        <p class="error" id="card-error" hidden></p>
+        <button type="button" class="ghost" id="stop" hidden>Stop</button>
+      </article>
+
+      <footer class="foot">
+        <button type="button" class="link" id="lock">Lock</button>
+        <button type="button" class="link" id="unlink">Unlink this phone</button>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

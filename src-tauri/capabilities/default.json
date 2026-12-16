@@ -23,6 +23,8 @@
     "allow-focus",
     "allow-copy-text",
     "allow-insert-text",
+    "allow-teams-draft",
+    "allow-pick-local",
     "allow-setup-info",
     "allow-list-models",
     "allow-download-speech",
@@ -30,6 +32,13 @@
     "allow-list-schedules",
     "allow-save-schedule",
     "allow-delete-schedule",
-    "allow-run-schedule-now"
+    "allow-run-schedule-now",
+    "allow-save-sequence",
+    "allow-run-sequence",
+    "allow-phone-info",
+    "allow-phone-pair-start",
+    "allow-phone-pair-answer",
+    "allow-phone-pair-cancel",
+    "allow-phone-unlink"
   ]
 }

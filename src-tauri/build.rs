@@ -19,6 +19,8 @@ fn main() {
             "focus",
             "copy_text",
             "insert_text",
+            "teams_draft",
+            "pick_local",
             "setup_info",
             "list_models",
             "download_speech",
@@ -27,6 +29,13 @@ fn main() {
             "save_schedule",
             "delete_schedule",
             "run_schedule_now",
+            "save_sequence",
+            "run_sequence",
+            "phone_info",
+            "phone_pair_start",
+            "phone_pair_answer",
+            "phone_pair_cancel",
+            "phone_unlink",
         ]),
     ))
     .expect("failed to run tauri-build");

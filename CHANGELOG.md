@@ -10,6 +10,45 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Esc twice stops it, from anywhere.** While Agent Desk is working in
+  another app the notch does not have the keyboard, so two quick presses of
+  Esc now stop it. The presses still reach the app in front.
+- **"Show me where" outlines the control** as well as pointing at it.
+- An introduction video at the top of the README, cut from real recordings.
+
+### Fixed
+
+- **Typing into search boxes on web pages.** Agent Desk used to "press" a
+  text box without really clicking it; on some pages (Google Flights) the
+  box never opened and the typed text went nowhere. Text boxes now get a
+  real, brief click.
+
+- **Faster at doing things.** Once Agent Desk has read a window it can send several clicks, typing, shortcuts and scrolls as one batch, instead of stopping to think after each. A task of five steps in one window used to wait on the AI five times and now waits once or twice. Nothing is checked less: every step still shows in the notch, risky ones still ask, and a click is refused if its button is no longer where it was.
+- **Show me where.** Ask "where is…" or "show me how to…" and Agent Desk's pointer goes to the spot and waits there for 20 seconds while it tells you what to do. Nothing is pressed.
+- **Drag.** It can move a file or card, a slider or a divider. A drag always asks first, and borrows your mouse for about a third of a second.
+- **Pointer speed** in Settings → Look: Slow (easier to follow), Normal or Fast.
+- More requests run on your computer without the AI: "scroll down" (also "a bit", "a lot"), "next tab", "previous tab", "new tab", "go back", "go forward", "page down" and "page up".
+- A guide for contributors, a code of conduct, and an issue form for apps Agent Desk does not work well with.
+
+- First launch now guides users through AI sign-in, optional local speech, task capabilities, and privacy choices in three short steps. Screenshots and computer actions start off for new installs; users can finish for local-only use without installing an AI CLI. **Later** now leaves setup available at the next launch.
+- "Open Calculator", "launch Paint" and "switch to Notepad" run on this computer without Claude or Codex and without a screenshot. If two apps or windows match, the notch asks which one. Agent Desk says it opened only after that window is actually there.
+- An exact Teams draft keeps the words you dictated, including line breaks and emoji, and asks which account when two people match. Switching windows leaves the draft in the notch. A send is recorded before the button is pressed, and it is not sent again if that press is interrupted.
+- A plan of ordinary steps (open, switch, look, wait) runs one step at a time, and Stop drops whatever is still queued. Opening an app counts only after its window is there. **Save steps** keeps a finished plan. Run it again from Settings with a different app, person, or text; those are looked up again each time.
+- **Phone link.** Send a task to your computer from your phone, from anywhere: approve each step on the phone and read the answer there. Pair by scanning a code in **Settings → Phone link** and typing a password you choose, then allow the phone at the computer. Messages are end-to-end encrypted (AES-256-GCM) through the ntfy relay, which only sees scrambled data; you can use your own ntfy server. Off by default, and while off there is no network traffic.
+- More requests run on your computer without the AI and without a screenshot: web addresses ("open github.com"), searches ("search for …", "search YouTube for …"), your folders ("open my downloads"), saved commands by name ("run Build site"), one key chord ("press Ctrl+T"), exact quoted typing, and the time or date. Their steps follow the same Allow / Don't rules as the AI's.
+
+### Fixed
+
+- The AI process starts warming up again as soon as the notch appears, and the screenshot is taken while you speak, so answers start as fast as in 0.1.7.
+- An app name with an accented letter, such as "open café", no longer crashes the request.
+- Stopping a request handled on the computer and starting another at once no longer leaves the new one marked as idle.
+
+### Changed
+
+- Two small libraries are used for the phone link: `ring` (already part of the app through the updater) for its encryption, and `qrcode` to draw the pairing code.
+
 ## [0.1.7] - 2026-11-19
 
 ### Fixed

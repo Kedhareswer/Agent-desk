@@ -1,0 +1,108 @@
+/* Agent Desk phone page: the notch's black, one column, big touch targets. */
+:root {
+  --bg: #000;
+  --panel: #141416;
+  --line: #26262b;
+  --text: #f2f3f7;
+  --muted: #8c8c8c;
+  --accent: #8ab4ff;
+  --ok: #82ff9e;
+  --confirm: #ffd58a;
+  --error: #ff8f8f;
+  --gutter: 20px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  font: 16px/1.45 Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100svh;
+}
+main {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: max(16px, env(safe-area-inset-top)) var(--gutter) max(24px, env(safe-area-inset-bottom));
+}
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-bottom: 20px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; letter-spacing: 0.01em; }
+.dots { display: grid; grid-template-columns: repeat(3, 4px); gap: 2px; }
+.dots i { width: 4px; height: 4px; border-radius: 1px; background: var(--accent); opacity: 0.9; }
+.status { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); min-width: 0; }
+.status span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status.online .dot { background: var(--ok); }
+.status.busy .dot { background: var(--confirm); }
+.status.offline .dot { background: var(--error); }
+
+h1 { font-size: 28px; line-height: 1.15; margin: 8px 0 10px; letter-spacing: -0.01em; }
+.lead { color: var(--muted); margin: 0 0 22px; }
+.lead b { color: var(--text); font-weight: 600; }
+
+.view { display: flex; flex-direction: column; gap: 14px; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+input, textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 13px 14px;
+  outline: none;
+}
+input:focus, textarea:focus { border-color: var(--accent); }
+textarea { resize: vertical; min-height: 96px; }
+
+button {
+  font: inherit;
+  font-weight: 600;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 0;
+  color: var(--text);
+  background: #1f1f23;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--text); color: #000; }
+button.ghost { background: transparent; border: 1px solid var(--line); }
+button.link { background: transparent; min-height: 44px; padding: 0; color: var(--muted); font-weight: 500; }
+
+#ask { display: flex; flex-direction: column; gap: 10px; }
+
+.card {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card p { margin: 0; }
+.asked { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.step { font-size: 14px; color: #9fe3c4; overflow-wrap: anywhere; }
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15.5px; }
+.error { color: var(--error); overflow-wrap: anywhere; }
+.msg { margin: 0; color: var(--error); font-size: 14px; }
+.msg.info { color: var(--muted); }
+
+.confirm { border-radius: 14px; padding: 14px; background: #1d1a12; border: 1px solid #4a3d1f; display: flex; flex-direction: column; gap: 8px; }
+.confirm-title { color: var(--confirm); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
+.confirm-what { font-weight: 600; overflow-wrap: anywhere; }
+.confirm-detail { margin: 0; font: 13px/1.4 "Cascadia Code", Consolas, ui-monospace, monospace; color: #d8d8de; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+.confirm-detail:empty { display: none; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px; }
+
+.foot { display: flex; justify-content: space-between; margin-top: 28px; }
+
+.waiting::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@media (prefers-reduced-motion: reduce) { .waiting::after { animation: none; content: "…"; } }

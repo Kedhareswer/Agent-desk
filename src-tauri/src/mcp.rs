@@ -13,8 +13,6 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::hash_map::RandomState,
-    hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::Arc,
@@ -57,44 +55,21 @@ impl Server {
     }
 }
 
-/// 128 random bits as hex. The standard library seeds each `RandomState`
-/// from the operating system's random source.
-/// 128 random bits as hex, from the operating system's random source
-/// (BCryptGenRandom on Windows).
-fn random_token() -> String {
+/// Fail closed if the operating system cannot generate an authentication token.
+fn random_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    fill_random(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[cfg(windows)]
-fn fill_random(buf: &mut [u8]) {
-    use windows::Win32::Security::Cryptography::{
-        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-    };
-    let ok = unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok();
-    if !ok {
-        fill_fallback(buf);
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+            .ok()
+            .map_err(std::io::Error::other)?;
     }
-}
-
-#[cfg(not(windows))]
-fn fill_random(buf: &mut [u8]) {
-    use std::io::Read;
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf));
-    if read.is_err() {
-        fill_fallback(buf);
-    }
-}
-
-/// Only if the system source fails: the standard library seeds every
-/// RandomState from the operating system too.
-fn fill_fallback(buf: &mut [u8]) {
-    for (i, chunk) in buf.chunks_mut(8).enumerate() {
-        let mut h = RandomState::new().build_hasher();
-        h.write_usize(i);
-        chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
-    }
+    #[cfg(not(windows))]
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Start listening. `tools` is the `tools/list` answer.
@@ -104,7 +79,7 @@ const MAX_CONNECTIONS: usize = 16;
 pub fn start(tools: Value, handler: Handler) -> std::io::Result<Server> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
-    let token = random_token();
+    let token = random_token()?;
     let (tools, secret) = (Arc::new(tools), token.clone());
     let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
@@ -362,7 +337,7 @@ mod tests {
 
     #[test]
     fn tokens_are_random_and_long() {
-        let (a, b) = (random_token(), random_token());
+        let (a, b) = (random_token().unwrap(), random_token().unwrap());
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
@@ -465,7 +440,7 @@ mod tests {
     fn serves_over_http() {
         let server = start(json!([]), Arc::new(echo)).unwrap();
         assert_eq!(server.token.len(), 32);
-        assert_ne!(server.token, random_token());
+        assert_ne!(server.token, random_token().unwrap());
         let post = |auth: &str, body: &str| {
             let mut s = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
             write!(s, "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();

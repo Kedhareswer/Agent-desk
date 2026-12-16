@@ -51,9 +51,19 @@ pub struct Settings {
     pub always_allow: Vec<String>,
     /// Commands the user saved. The AI can run these by name, nothing else.
     pub commands: Vec<crate::actions::SavedCommand>,
+    /// Steps that worked, saved so they can be run again. App, recipient
+    /// and text are filled in at run time and looked up again.
+    pub sequences: Vec<crate::actions::Sequence>,
     /// The browser profile chosen once per browser ("chrome" → "projects"),
     /// used from then on without asking again.
     pub browser_profiles: std::collections::BTreeMap<String, String>,
+    /// Tasks from a linked phone, through an end-to-end encrypted relay.
+    /// Off by default: while off there is no network traffic at all.
+    pub phone_link: bool,
+    /// The relay (ntfy). The user's own server works too.
+    pub phone_relay: String,
+    /// Where the phone page is served; the QR code opens it.
+    pub phone_page: String,
     /// Use only this Claude sign-in: its config folder (CLAUDE_CONFIG_DIR).
     /// Empty means the usual one in the user's home folder.
     pub claude_config_dir: String,
@@ -61,6 +71,10 @@ pub struct Settings {
     pub codex_home: String,
     /// The setup screen has been completed once.
     pub setup_done: bool,
+    /// How fast Agent Desk's own pointer glides to where it acts: "slow"
+    /// (easier to follow), "normal" or "fast". Only the glide changes;
+    /// every check before a click is the same.
+    pub pointer_speed: String,
 }
 
 impl Default for Settings {
@@ -76,7 +90,7 @@ impl Default for Settings {
             provider: "claude".into(),
             claude_model: "haiku".into(),
             codex_model: String::new(),
-            include_screen: true,
+            include_screen: false,
             hide_from_capture: true,
             hide_on_blur: false,
             autostart: false,
@@ -91,13 +105,18 @@ impl Default for Settings {
             live_shortcut: "Ctrl+Alt+L".into(),
             live_system_audio: true,
             auto_update: true,
-            actions_enabled: true,
+            actions_enabled: false,
             always_allow: Vec::new(),
             commands: Vec::new(),
+            sequences: Vec::new(),
             browser_profiles: Default::default(),
+            phone_link: false,
+            phone_relay: crate::remote::DEFAULT_RELAY.into(),
+            phone_page: crate::remote::DEFAULT_PAGE.into(),
             claude_config_dir: String::new(),
             codex_home: String::new(),
             setup_done: false,
+            pointer_speed: "normal".into(),
         }
     }
 }
@@ -130,9 +149,10 @@ mod tests {
     fn old_settings_files_get_the_new_fields() {
         let old: Settings = serde_json::from_str(r#"{"provider":"codex"}"#).unwrap();
         assert_eq!(old.provider, "codex");
-        assert!(old.actions_enabled);
-        assert!(old.always_allow.is_empty() && old.commands.is_empty());
+        assert!(!old.actions_enabled && !old.include_screen);
+        assert!(old.always_allow.is_empty() && old.commands.is_empty() && old.sequences.is_empty());
         assert!(old.browser_profiles.is_empty());
+        assert_eq!(old.pointer_speed, "normal");
         let mut s = Settings::default();
         s.always_allow.push("press_keys".into());
         assert!(s.always_allows("press_keys"));

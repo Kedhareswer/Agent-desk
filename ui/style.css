@@ -143,6 +143,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 @keyframes reveal { from { opacity: 0; } }
 
 #notice { padding: 12px 18px; color: var(--warn); font-size: 13px; user-select: text; white-space: pre-wrap; }
+#notice button, .msg.ai [data-switch] { margin: 8px 6px 0 0; }
 #thread { padding: 0 20px 14px; max-height: 420px; overflow-y: auto; user-select: text; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
 .msg { margin-top: 12px; }
 .msg:first-child { margin-top: 4px; }
@@ -238,8 +239,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .msg.act.leaving { animation: step-leave 0.26s ease-in both; }
 @keyframes step-leave { to { opacity: 0; } }
 .act-detail { margin: 0; padding: 7px 10px; max-height: 120px; overflow: auto; border-radius: 8px; background: rgba(0, 0, 0, 0.35); font: 12.5px/1.45 "Cascadia Code", Consolas, ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.act-buttons, .recover-buttons { display: flex; gap: 6px; }
-.act-buttons button, .recover-buttons button { font-size: 12.5px; padding: 4px 11px; }
+.act-buttons, .recover-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.act-buttons button, .recover-buttons button { font-size: 12.5px; padding: 4px 11px; white-space: normal; text-align: left; }
 .act-buttons button.primary, .recover-buttons button.primary { background: #fff; color: #000; font-weight: 600; }
 
 #actions { display: flex; align-items: center; gap: 6px; padding: 6px 14px 12px; font-size: 12.5px; }
@@ -277,6 +278,11 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; background: var(--panel); color: var(--text); }
 .chip button { padding: 0 6px; background: transparent; color: var(--muted); border-radius: 999px; }
 .cmd-row { display: grid; grid-template-columns: 150px 1fr auto; gap: 6px; margin-bottom: 6px; }
+.seq-row { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; margin-bottom: 8px; align-items: center; }
+.seq-fields { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 1 / -1; }
+.seq-fields input { flex: 1 1 120px; min-width: 0; }
+#save-seq { display: flex; gap: 6px; align-items: center; }
+#save-seq input { flex: 1; min-width: 0; }
 .cmd-row button, .sched-row button { background: transparent; color: var(--muted); padding: 3px 8px; font-size: 12.5px; }
 .cmd-row button:hover, .sched-row button:hover { background: var(--panel); color: var(--text); }
 .sched-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 10px; padding: 8px 10px; border-radius: 10px; background: var(--panel); margin-bottom: 6px; }
@@ -291,15 +297,19 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 /* ---------- first-run setup ---------- */
 #setup { padding: 16px 18px; display: grid; gap: 18px; max-height: 560px; overflow-y: auto; scrollbar-width: thin; }
+#setup .setup-page { display: grid; gap: 18px; }
 #setup section { display: grid; gap: 9px; align-content: start; }
 #setup h2 { margin: 0 0 4px; font-size: 17px; font-weight: 650; }
 #setup .setup-head p { margin: 0; color: var(--soft); font-size: 13px; }
+#setup .setup-head .setup-progress { color: var(--glow); font-size: 12px; }
+#setup .setup-copy { margin: 0; color: var(--soft); font-size: 13px; }
 #setup h3 { margin: 0; font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 #setup label { display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
 #setup small, #setup .muted { color: var(--muted); font-size: 12px; }
 #setup select, #setup input:not([type="checkbox"]) { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 6px 9px; width: 100%; min-width: 0; }
 #setup option { background: #17181c; }
 #setup label.switch { display: flex; align-items: center; gap: 10px; color: var(--text); cursor: pointer; }
+#setup label.switch span { display: grid; gap: 2px; }
 #setup .row { display: flex; gap: 8px; align-items: center; }
 #setup button.primary { background: #fff; color: #000; font-weight: 600; }
 #setup button.small, #settings button.small { font-size: 12.5px; padding: 4px 10px; }
@@ -324,3 +334,12 @@ kbd { font: 11.5px "Cascadia Code", Consolas, monospace; padding: 1px 6px; borde
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.draft-editor { display: block; width: 100%; box-sizing: border-box; margin: .4em 0; resize: vertical; font: inherit; color: inherit; background: transparent; }
+.msg.ai select { max-width: 100%; }
+
+/* Phone link pairing, inside Settings. */
+#phone-code { display: flex; align-items: center; gap: 14px; margin: 8px 0; }
+#phone-code img { flex: none; width: 240px; height: 240px; border-radius: 8px; background: #fff; }
+.phone-ask { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text); }
+#phone-pair .row { margin-top: 6px; }
