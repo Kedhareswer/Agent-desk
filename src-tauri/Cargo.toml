@@ -28,7 +28,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # (AES-256-GCM, PBKDF2-SHA256) so the relay only sees ciphertext.
 ring = "0.17"
 # The phone link's pairing code, drawn as SVG in the notch. No image deps.
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [target.'cfg(windows)'.dependencies]
 # Already used by Tauri; here it lowers the web view's memory while hidden.
