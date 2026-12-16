@@ -1,5 +1,5 @@
 {
-  "version": "0.1.7",
+  "version": "0.2.0",
   "description": "Voice-first AI assistant that answers through your Claude or ChatGPT subscription.",
   "homepage": "https://github.com/Kedhareswer/Agent-desk",
   "license": "MIT",
@@ -9,8 +9,8 @@
   ],
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Kedhareswer/Agent-desk/releases/download/v0.1.7/Agent-Desk_0.1.7_x64-portable.zip",
-      "hash": "a7628a01ae1c85004a5c55d69d52ccc8489bbf5f1b1eefd3a9cbdc3ebc3b5ac0"
+      "url": "https://github.com/Kedhareswer/Agent-desk/releases/download/v0.2.0/Agent-Desk_0.2.0_x64-portable.zip",
+      "hash": "b180e6655d91459f3bc4b5a364e378655ae63def49d9eaf6c34e9485b2717ae8"
     }
   },
   "bin": "agent-desk.exe",
