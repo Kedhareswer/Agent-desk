@@ -53,6 +53,12 @@ pub struct ActionEvent {
 }
 
 fn emit_action(app: &AppHandle, ev: &ActionEvent) {
+    // Development builds with a script file: one line per step, with times.
+    #[cfg(debug_assertions)]
+    crate::dev_log(&format!(
+        "step {} {} [{}] {} {}",
+        ev.id, ev.kind, ev.status, ev.summary, ev.result
+    ));
     let _ = app.emit_to("main", "action", ev.clone());
 }
 
@@ -207,6 +213,9 @@ fn checked_call(
     if state.engine.current_turn() != turn || !state.engine.is_busy() {
         return mcp::ToolResult::error("Stopped.");
     }
+    // A highlight left by an earlier "show me" must not sit over what this
+    // step reads or presses.
+    crate::pointer::unring(app);
     let s = state.settings.lock().unwrap().clone();
     if !s.actions_enabled {
         return mcp::ToolResult::error(
@@ -602,7 +611,15 @@ fn press(
     if !valid() {
         return Err("The control changed. Inspect it again.".into());
     }
-    if right || double || !uia::press_at(x, y) {
+    // A text box is clicked for real. Pressing it through UI Automation
+    // reports success on many web pages (a search box that opens a list,
+    // seen on Google Flights) without opening it or moving the caret, and
+    // what is typed next then goes nowhere.
+    let text_box = matches!(
+        uia::element_at(x, y).map(|e| e.1),
+        Some("edit" | "combo box")
+    );
+    if right || double || text_box || !uia::press_at(x, y) {
         let mut clicked = false;
         uia::at_point(x, y, || {
             if valid() {
@@ -1076,6 +1093,22 @@ fn execute(
         Action::PointAt { label, .. } => {
             let (x, y) = point.ok_or("Nowhere to point.")?;
             crate::pointer::glide(app, x, y);
+            // Outline the control too, so it is found at a glance. A very
+            // large thing under the point (a page, a pane) is not a control:
+            // then only the spot is marked.
+            let control = || uia::rect_at(x, y).filter(|(l, t, r, b)| r - l <= 900 && b - t <= 500);
+            // A browser only describes its page once something has asked,
+            // so the first answer can be the whole page: ask once more.
+            let found = control().or_else(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                control()
+            });
+            match found {
+                Some((l, t, r, b)) => {
+                    crate::pointer::ring(app, ((l + r) / 2, (t + b) / 2), (r - l, b - t))
+                }
+                None => crate::pointer::ring(app, (x, y), (0, 0)),
+            }
             // It stays after the answer ends, so the user can go there.
             crate::pointer::hold(app);
             let what = if label.is_empty() {
@@ -1236,6 +1269,19 @@ fn execute(
                 format!("Next: {next}"),
             ))
         }
+    }
+}
+
+/// Development builds only: answer whatever is waiting, for the script
+/// hook in `main.rs` (`AGENT_DESK_SCRIPT`). Not compiled into a release.
+#[cfg(debug_assertions)]
+pub fn answer_waiting(state: &App, allow: bool) {
+    for (_, tx) in state.pending.lock().unwrap().drain() {
+        let _ = tx.send(if allow {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        });
     }
 }
 

@@ -30,6 +30,9 @@ pub enum Key {
     /// Ctrl first; the hook reports that fake Ctrl as `Other`, so typing
     /// "@" or "€" never wakes the assistant.
     Alt,
+    /// Escape. It is another key like any other, and twice in a row it
+    /// also means "stop" (see `Gesture::Stop`).
+    Esc,
     Other,
 }
 
@@ -42,6 +45,8 @@ const STALE_MS: u64 = 1500;
 /// Nobody talks this long in one go: a hold whose release was missed ends.
 const MAX_HOLD_MS: u64 = 120_000;
 const DOUBLE_TAP_GAP_MS: u64 = 400;
+/// Two Escape presses this close together mean "stop what you are doing".
+const DOUBLE_ESC_GAP_MS: u64 = 600;
 
 /// What a key event meant.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,6 +61,11 @@ pub enum Gesture {
     Cancel,
     /// Double-tap Ctrl.
     Tap,
+    /// Escape was pressed twice in a row, with no other key between: stop
+    /// whatever Agent Desk is doing. The notch does not have the keyboard
+    /// while it works, so this is the one key that always reaches it. The
+    /// presses still go to the app in front, unchanged.
+    Stop,
 }
 
 /// Pure gesture state machine, kept separate from the hook so it can be
@@ -71,6 +81,10 @@ pub struct Detector {
     armed: bool,
     press_start: u64,
     last_tap: Option<u64>,
+    /// When Escape last went down, and whether it is still held (a held
+    /// key repeats, and repeats must not count as a second press).
+    last_esc: Option<u64>,
+    esc_held: bool,
 }
 
 impl Detector {
@@ -84,11 +98,50 @@ impl Detector {
             armed: false,
             press_start: 0,
             last_tap: None,
+            last_esc: None,
+            esc_held: false,
+        }
+    }
+
+    /// True when this event is the second of two quick Escape presses.
+    fn double_esc(&mut self, key: Key, down: bool, now: u64) -> bool {
+        if key != Key::Esc {
+            if down {
+                self.last_esc = None;
+            }
+            return false;
+        }
+        if !down {
+            self.esc_held = false;
+            return false;
+        }
+        if std::mem::replace(&mut self.esc_held, true) {
+            return false;
+        }
+        match self.last_esc.take() {
+            Some(t) if now.saturating_sub(t) <= DOUBLE_ESC_GAP_MS => true,
+            _ => {
+                self.last_esc = Some(now);
+                false
+            }
         }
     }
 
     /// Feed one key event.
     pub fn on_key(&mut self, key: Key, down: bool, now_ms: u64) -> Gesture {
+        if self.mode == Mode::Off {
+            return Gesture::None;
+        }
+        let stop = self.double_esc(key, down, now_ms);
+        // For everything else Escape is just another key.
+        let key = if key == Key::Esc { Key::Other } else { key };
+        match self.gesture(key, down, now_ms) {
+            Gesture::None if stop => Gesture::Stop,
+            other => other,
+        }
+    }
+
+    fn gesture(&mut self, key: Key, down: bool, now_ms: u64) -> Gesture {
         match self.mode {
             Mode::Off => Gesture::None,
             Mode::CtrlAlt => self.ctrl_alt(key, down, now_ms),
@@ -125,7 +178,7 @@ impl Detector {
                     self.alt = true;
                     self.mod_at = now;
                 }
-                Key::Other => {
+                Key::Esc | Key::Other => {
                     let was_armed = self.armed;
                     self.dirty = self.ctrl || self.alt;
                     self.armed = false;
@@ -210,7 +263,7 @@ mod hook {
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_MENU, VK_RCONTROL, VK_RMENU,
+        VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_MENU, VK_RCONTROL, VK_RMENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
@@ -241,6 +294,8 @@ mod hook {
                     Key::Ctrl
                 } else if vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0 {
                     Key::Alt
+                } else if vk == VK_ESCAPE.0 {
+                    Key::Esc
                 } else {
                     Key::Other
                 };
@@ -334,6 +389,72 @@ mod tests {
             .map(|(k, down, t)| d.on_key(*k, *down, *t))
             .filter(|g| *g != None)
             .collect()
+    }
+
+    #[test]
+    fn escape_twice_means_stop_and_nothing_else_does() {
+        let e = Key::Esc;
+        for mode in [Mode::CtrlAlt, Mode::DoubleCtrl] {
+            // Two quick presses.
+            let twice = [
+                (e, true, 0),
+                (e, false, 60),
+                (e, true, 300),
+                (e, false, 350),
+            ];
+            assert_eq!(run(mode, &twice), vec![Stop]);
+            // One press, a held key repeating, or two slow presses: nothing.
+            assert!(run(mode, &[(e, true, 0), (e, false, 60)]).is_empty());
+            let held = [
+                (e, true, 0),
+                (e, true, 250),
+                (e, true, 280),
+                (e, false, 400),
+            ];
+            assert!(run(mode, &held).is_empty());
+            let slow = [
+                (e, true, 0),
+                (e, false, 60),
+                (e, true, 700),
+                (e, false, 760),
+            ];
+            assert!(run(mode, &slow).is_empty());
+            // Another key in between starts the count again.
+            let between = [
+                (e, true, 0),
+                (e, false, 50),
+                (Key::Other, true, 100),
+                (Key::Other, false, 150),
+                (e, true, 200),
+                (e, false, 250),
+            ];
+            assert!(run(mode, &between).is_empty());
+            // A third press is the first of a new pair, not a second stop.
+            let thrice = [
+                (e, true, 0),
+                (e, false, 50),
+                (e, true, 200),
+                (e, false, 250),
+                (e, true, 400),
+                (e, false, 450),
+            ];
+            assert_eq!(run(mode, &thrice), vec![Stop]);
+        }
+        let twice = [(e, true, 0), (e, false, 60), (e, true, 300)];
+        assert!(run(Mode::Off, &twice).is_empty());
+    }
+
+    #[test]
+    fn escape_still_cancels_a_hold_like_any_other_key() {
+        let g = run(
+            Mode::CtrlAlt,
+            &[
+                (Key::Ctrl, true, 0),
+                (Key::Alt, true, 10),
+                (Key::Esc, true, 500),
+            ],
+        );
+        assert_eq!(g, vec![Down, Cancel]);
     }
 
     #[test]

@@ -12,6 +12,19 @@ the release workflow uses that section as the GitHub Release notes.
 
 ### Added
 
+- **Esc twice stops it, from anywhere.** While Agent Desk is working in
+  another app the notch does not have the keyboard, so two quick presses of
+  Esc now stop it. The presses still reach the app in front.
+- **"Show me where" outlines the control** as well as pointing at it.
+- An introduction video at the top of the README, cut from real recordings.
+
+### Fixed
+
+- **Typing into search boxes on web pages.** Agent Desk used to "press" a
+  text box without really clicking it; on some pages (Google Flights) the
+  box never opened and the typed text went nowhere. Text boxes now get a
+  real, brief click.
+
 - **Faster at doing things.** Once Agent Desk has read a window it can send several clicks, typing, shortcuts and scrolls as one batch, instead of stopping to think after each. A task of five steps in one window used to wait on the AI five times and now waits once or twice. Nothing is checked less: every step still shows in the notch, risky ones still ask, and a click is refused if its button is no longer where it was.
 - **Show me where.** Ask "where is…" or "show me how to…" and Agent Desk's pointer goes to the spot and waits there for 20 seconds while it tells you what to do. Nothing is pressed.
 - **Drag.** It can move a file or card, a slider or a divider. A drag always asks first, and borrows your mouse for about a third of a second.

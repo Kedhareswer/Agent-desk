@@ -109,7 +109,9 @@ src-tauri/                  Rust (Tauri 2) – all system work
   src/passthrough.rs        Click-through notch: switches the window between
                             click-through and normal as the cursor moves
                             over its controls; reports hover to the UI
-  tauri.conf.json           Windows: "main" (notch), "glow", "pointer"
+  tauri.conf.json           Windows: "main" (notch), "glow", "pointer",
+                            "ring" (outline for point_at, `pointer::ring`;
+                            hidden before every step, `unring`)
 ui/                         Plain HTML/CSS/JS – no framework, no build step
   index.html                The notch: #notch > #clip > #content > #head + #panel
   main.js                   All interface behaviour
@@ -454,6 +456,10 @@ while a step waits for the user's OK.)
   forgotten, and a recording with no release for 2 minutes is cancelled, so
   a missed key-up cannot leave the gesture dead. Only the last key pressed
   auto-repeats, so never time out a hold in progress sooner than that.
+- Escape twice within 600 ms, with no other key between, is
+  `Gesture::Stop` (`Detector::double_esc`): it stops the work in progress
+  (`stop_from_keyboard`, only when there is something to stop) because the
+  notch has no keyboard focus while it works. Escape is still passed on.
 - Either Alt works; AltGr's fake Left Ctrl (scan code 0x21D) counts as
   another key, so AltGr never wakes it.
 
@@ -528,8 +534,11 @@ edge, a soft screen-edge glow while listening.
   click-through "pointer" window, an arrow labelled "Agent Desk" whose
   tip is the window's corner, placed 1 px past the target so it never
   covers it). Clicks go through UI Automation (`uia::press_at`,
-  `uia::focus_at`); only right/double clicks, screenshot spots and
-  elements without those patterns use the real cursor, through
+  `uia::focus_at`); only right/double clicks, screenshot spots,
+  text boxes (`edit`, `combo box`: pressing one through UI Automation
+  reports success on some web pages without opening it, seen on Google
+  Flights, and the typing is then lost) and elements without those
+  patterns use the real cursor, through
   `uia::at_point`, which puts it back within ~50 ms. Never glide the
   real cursor (a `drag` is the exception: it cannot be done without it, so
   it always asks). The glide takes 0.2–0.5 s (`pointer::path`; the Pointer
@@ -639,6 +648,16 @@ The app builds and runs on Linux for development; Windows-only parts
 4. Keep `README.md` and this file accurate.
 
 ## Known gaps (not yet verified on real Windows)
+
+Run by hand on Windows 11 on 2026-12-16 through the development script
+hook (`AGENT_DESK_SCRIPT`, debug builds only, see `watch_dev_script`): a
+batched plan filling a web form, `point_at` with its outline, `drag` (a
+card on a page, seven strokes in Paint), scroll and the on-device
+commands, typing and key chords in Word, and inserting a picture through
+Word's file dialog. Also a real flight search on Google Flights in
+Chrome (destination, both dates, Search): it worked, but took 96 steps and
+2.5 minutes with haiku because the date picker confused it. Not run: Esc twice (the hook ignores injected keys, so
+only a person can try it), the Pointer speed setting, voice.
 
 - `drag`, `point_at`, plans that click and type (`PLAN_ACT_STEPS`) and the
   Pointer speed setting have unit tests for parsing, confirmation and

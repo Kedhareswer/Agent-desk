@@ -1984,6 +1984,8 @@ listen("live-note", ({ payload }) => showNotice(payload));
 listen("notice", ({ payload }) => showNotice(payload));
 
 listen("insert-request", insertAnswer);
+// Escape twice, anywhere: the app has already stopped; show it.
+listen("stop-request", () => stop());
 listen("open-settings", openSettings);
 listen("open-setup", openSetup);
 listen("speech-progress", ({ payload }) => {

@@ -60,11 +60,15 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const relay = `http://127.0.0.1:${server.address().port}`;
+// AGENT_DESK_REAL_RELAY=https://ntfy.sh runs the same exchange through the
+// real relay (the page is still served from here). Only encrypted test
+// messages on random topics are sent.
+const through = process.env.AGENT_DESK_REAL_RELAY || relay;
 const fragmentFile = path.join(os.tmpdir(), `agent-desk-fragment-${process.pid}.txt`);
 rmSync(fragmentFile, { force: true });
 
 const pc = spawn("cargo", ["test", "--manifest-path", path.join(root, "src-tauri/Cargo.toml"), "pc_side_for_phone_page", "--", "--ignored", "--nocapture"], {
-  env: { ...process.env, AGENT_DESK_RELAY: relay, AGENT_DESK_FRAGMENT: fragmentFile },
+  env: { ...process.env, AGENT_DESK_RELAY: through, AGENT_DESK_FRAGMENT: fragmentFile },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let pcOut = "";
@@ -105,5 +109,5 @@ assert.deepEqual(errors, []);
 await browser.close();
 server.close();
 rmSync(fragmentFile, { force: true });
-console.log("remote end-to-end passed (Rust computer side + phone page)");
+console.log(`remote end-to-end passed (Rust computer side + phone page, relay ${through === relay ? "stand-in" : through})`);
 process.exit(0);

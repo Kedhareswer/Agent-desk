@@ -58,6 +58,24 @@
         "contentProtected": true,
         "focus": false,
         "focusable": false
+      },
+      {
+        "label": "ring",
+        "create": false,
+        "title": "Agent Desk highlight",
+        "url": "ring.html",
+        "width": 80,
+        "height": 80,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": false,
+        "shadow": false,
+        "contentProtected": true,
+        "focus": false,
+        "focusable": false
       }
     ],
     "security": {

@@ -32,26 +32,8 @@ pub fn last() -> Option<(i32, i32)> {
 pub fn glide(app: &AppHandle, x: i32, y: i32) {
     *LAST.lock().unwrap() = Some((x, y));
     GENERATION.fetch_add(1, Ordering::SeqCst);
-    // Most requests need no pointer. Create its webview on the first gesture.
-    let Some(win) = app.get_webview_window("pointer").or_else(|| {
-        let config = app
-            .config()
-            .app
-            .windows
-            .iter()
-            .find(|w| w.label == "pointer")?;
-        let protected = app
-            .state::<crate::App>()
-            .settings
-            .lock()
-            .ok()?
-            .hide_from_capture;
-        tauri::WebviewWindowBuilder::from_config(app, config)
-            .ok()?
-            .content_protected(protected)
-            .build()
-            .ok()
-    }) else {
+    unring(app);
+    let Some(win) = window(app, "pointer") else {
         return;
     };
     let to = (x + 1, y + 1);
@@ -94,6 +76,59 @@ pub fn hide_soon(app: &AppHandle) {
     });
 }
 
+/// Most requests need no pointer and no highlight, so their webviews are
+/// made the first time they are used.
+fn window(app: &AppHandle, label: &str) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window(label).or_else(|| {
+        let config = app.config().app.windows.iter().find(|w| w.label == label)?;
+        let protected = app
+            .state::<crate::App>()
+            .settings
+            .lock()
+            .ok()?
+            .hide_from_capture;
+        tauri::WebviewWindowBuilder::from_config(app, config)
+            .ok()?
+            .content_protected(protected)
+            .build()
+            .ok()
+    })
+}
+
+/// How far the highlight's window reaches past the control on each side.
+const RING_MARGIN: i32 = 8;
+
+/// The highlight's window for a control centred on `centre` (physical
+/// pixels): position and size. A bare point gets a small square, and a
+/// very large control (a whole pane) is not outlined edge to edge.
+pub fn ring_rect(centre: (i32, i32), size: (i32, i32)) -> (i32, i32, u32, u32) {
+    let w = size.0.clamp(40, 900) + 2 * RING_MARGIN;
+    let h = size.1.clamp(40, 500) + 2 * RING_MARGIN;
+    (centre.0 - w / 2, centre.1 - h / 2, w as u32, h as u32)
+}
+
+/// Outline the control the pointer is showing. Click-through, and taken
+/// away with the pointer (`hide`) or as soon as anything else happens
+/// (`unring`), so it never sits over something Agent Desk reads or clicks.
+pub fn ring(app: &AppHandle, centre: (i32, i32), size: (i32, i32)) {
+    let Some(win) = window(app, "ring") else {
+        return;
+    };
+    let (x, y, w, h) = ring_rect(centre, size);
+    let _ = win.set_ignore_cursor_events(true);
+    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.show();
+}
+
+pub fn unring(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("ring") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        }
+    }
+}
+
 /// Keep the pointer where it is after the answer ends, for a step that
 /// only shows the user where something is. It goes away on the next glide,
 /// on Stop, or after 20 seconds.
@@ -119,6 +154,7 @@ pub fn hide(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("pointer") {
         let _ = win.hide();
     }
+    unring(app);
 }
 
 /// How fast the pointer glides, from the "Pointer speed" setting.
@@ -176,7 +212,7 @@ pub fn path(from: (i32, i32), to: (i32, i32), pace: Pace) -> Vec<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{path, Pace};
+    use super::{path, ring_rect, Pace};
 
     #[test]
     fn the_pointer_speed_setting_changes_only_how_long_the_glide_takes() {
@@ -204,5 +240,16 @@ mod tests {
         assert!(p[0].0 > p[p.len() - 1].0 - p[p.len() - 2].0);
         assert!(p.windows(2).all(|w| w[1].0 >= w[0].0));
         assert_eq!(path((5, 5), (5, 5), Pace::Normal), vec![(5, 5)]);
+    }
+
+    #[test]
+    fn the_highlight_surrounds_the_control_with_a_margin() {
+        // A 100 x 30 button centred on (500, 300).
+        assert_eq!(ring_rect((500, 300), (100, 30)), (442, 272, 116, 56));
+        // A bare point gets a small square around it.
+        assert_eq!(ring_rect((500, 300), (0, 0)), (472, 272, 56, 56));
+        // A whole pane is not outlined edge to edge.
+        let (_, _, w, h) = ring_rect((960, 540), (1900, 1000));
+        assert_eq!((w, h), (916, 516));
     }
 }

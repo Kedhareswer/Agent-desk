@@ -405,6 +405,18 @@ mod imp {
         }
     }
 
+    /// The rectangle (left, top, right, bottom) of whatever is under a
+    /// screen point, for outlining it.
+    pub fn rect_at(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+        physical_pixels();
+        let uia = automation().ok()?;
+        unsafe {
+            let e = uia.ElementFromPoint(POINT { x, y }).ok()?;
+            let r = e.CurrentBoundingRectangle().ok()?;
+            (r.right > r.left && r.bottom > r.top).then_some((r.left, r.top, r.right, r.bottom))
+        }
+    }
+
     fn mouse(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
         INPUT {
             r#type: INPUT_MOUSE,
@@ -704,6 +716,9 @@ mod imp {
         false
     }
     pub fn element_at(_x: i32, _y: i32) -> Option<(String, &'static str)> {
+        None
+    }
+    pub fn rect_at(_x: i32, _y: i32) -> Option<(i32, i32, i32, i32)> {
         None
     }
     pub fn cursor_pos() -> (i32, i32) {

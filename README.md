@@ -21,7 +21,7 @@ you already pay for.
 
 <br>
 
-<img src="docs/media/demo.gif" alt="Holding Ctrl + Alt and asking Agent Desk to draft a reply to the email on screen. The screen edge glows while it listens, the notch shows Listening, then Transcribing, then grows into the drafted reply with Insert, Copy, New, Read aloud and Pin." width="900">
+<a href="docs/media/intro.mp4"><img src="docs/media/intro.gif" alt="A 53 second introduction cut from real screen recordings of Agent Desk on Windows, sped up: it fills in a flight search on Google Flights in Chrome and shows the results, shows where a button is with its own pointer and an outline, drags a card between columns, draws a house in Paint, and inserts a picture into a Word document. Risky steps wait for Allow." width="900"></a>
 
 </div>
 
@@ -121,6 +121,7 @@ the next launch, or reopen the guide from the tray any time.
 2. **Read** the answer as it streams into the notch.
 3. **Insert**, **Copy**, or hold the keys again for a follow-up.
 4. **<kbd>Esc</kbd>** stops the answer or hides the notch. **New** starts fresh.
+   While it is working in another app, press **<kbd>Esc</kbd> twice** to stop it.
 
 After you've read it, the notch tucks itself away. Hover over it to keep it open.
 
@@ -326,8 +327,10 @@ npm test
 ```
 
 `npm test` runs the Rust unit tests and the Playwright UI test; `npm run
-lint` checks formatting, Clippy and versions. The GIFs above are recorded
-from the real interface with `node scripts/record-demo.mjs` (needs ffmpeg).
+lint` checks formatting, Clippy and versions. The introduction at the top is
+cut from real screen recordings of the app at work. The other GIFs are made
+from the real interface with stand-in answers by
+`node scripts/record-demo.mjs` (needs ffmpeg).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for pull requests and releases.
 
 ## Contributing

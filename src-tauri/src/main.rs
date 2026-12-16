@@ -1157,7 +1157,7 @@ fn send_live(app: &AppHandle, lines: &[String], with_shot: bool) -> Result<u64, 
 fn apply_settings(app: &AppHandle, s: &Settings) -> Option<String> {
     let mut problem = None;
 
-    for label in ["main", "glow", "pointer"] {
+    for label in ["main", "glow", "pointer", "ring"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_content_protected(s.hide_from_capture);
         }
@@ -1394,6 +1394,119 @@ fn ask(app: AppHandle, prompt: String, with_screen: bool) -> Result<u64, String>
 #[tauri::command(async)]
 fn stop(app: AppHandle) {
     halt(&app);
+}
+
+/// Development builds only, never a release: drive the real app from a
+/// text file, so a feature can be tried and filmed end to end without a
+/// microphone or a hand on the notch. Start with
+/// `AGENT_DESK_SCRIPT=<file> npm run dev`, then append lines to the file:
+///
+///   ask <request>    as if typed into the notch
+///   allow | deny     answer the step that is waiting
+///   stop | new       the Stop and New buttons
+///
+/// Lines already in the file at start are ignored. What happened to each
+/// line is appended to `<file>.log`.
+#[cfg(debug_assertions)]
+pub fn dev_log(line: &str) {
+    use std::io::Write;
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let Ok(path) = std::env::var("AGENT_DESK_SCRIPT") else {
+        return;
+    };
+    let ms = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{path}.log"))
+    {
+        let _ = writeln!(f, "{ms:>7} {line}");
+    }
+}
+
+#[cfg(debug_assertions)]
+fn watch_dev_script(app: AppHandle) {
+    let Ok(path) = std::env::var("AGENT_DESK_SCRIPT") else {
+        return;
+    };
+    let log = |line: String| dev_log(&line);
+    std::thread::spawn(move || {
+        let count = |p: &str| std::fs::read_to_string(p).map(|s| s.lines().count());
+        let mut seen = count(&path).unwrap_or(0);
+        log("ready".into());
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // A line counts once it ends in a new line (fully written).
+            let done = text.matches('\n').count();
+            let lines: Vec<&str> = text.lines().take(done).skip(seen).collect();
+            seen = seen.max(done);
+            for line in lines {
+                let line = line.trim();
+                let state = app.state::<App>();
+                match line.split_once(' ').unwrap_or((line, "")) {
+                    ("ask", request) => {
+                        let info = capture_context(&app);
+                        show_overlay(&app, false, info);
+                        match send_question(&app, request, true) {
+                            Ok(turn) => {
+                                let _ = app.emit_to(
+                                    "main",
+                                    "asked",
+                                    Asked {
+                                        turn,
+                                        text: request.to_string(),
+                                        quiet: false,
+                                        scheduled: false,
+                                    },
+                                );
+                                log(format!("asked turn {turn}: {request}"));
+                            }
+                            Err(e) => log(format!("could not ask: {e}")),
+                        }
+                    }
+                    ("allow", _) => {
+                        tasks::answer_waiting(&state, true);
+                        log("allowed".into());
+                    }
+                    ("deny", _) => {
+                        tasks::answer_waiting(&state, false);
+                        log("denied".into());
+                    }
+                    ("stop", _) => {
+                        halt(&app);
+                        log("stopped".into());
+                    }
+                    ("new", _) => {
+                        halt(&app);
+                        state.engine.new_chat();
+                        tasks::forget_conversation(&state);
+                        log("new conversation".into());
+                    }
+                    ("", _) => {}
+                    (other, _) => log(format!("unknown line: {other}")),
+                }
+            }
+        }
+    });
+}
+
+/// Escape twice: stop, but only when there is something to stop, so two
+/// Escapes in another app are otherwise none of our business.
+fn stop_from_keyboard(app: &AppHandle) {
+    let state = app.state::<App>();
+    let waiting = !state.pending.lock().unwrap().is_empty();
+    if !(state.engine.is_busy() || waiting || state.acting.load(Ordering::SeqCst)) {
+        return;
+    }
+    halt(app);
+    // The notch tidies itself up the same way as for its own Stop button.
+    let _ = app.emit_to("main", "stop-request", ());
 }
 
 /// Stop whatever is running: the answer, any question waiting for an OK,
@@ -1712,7 +1825,7 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
                     s.clone()
                 };
                 let _ = updated.save(&state.dir);
-                for label in ["main", "glow", "pointer"] {
+                for label in ["main", "glow", "pointer", "ring"] {
                     if let Some(win) = app.get_webview_window(label) {
                         let _ = win.set_content_protected(updated.hide_from_capture);
                     }
@@ -1923,6 +2036,8 @@ fn main() {
             watch_for_updates(handle.clone());
             tasks::start_server(&handle);
             tasks::watch_schedules(handle.clone());
+            #[cfg(debug_assertions)]
+            watch_dev_script(handle.clone());
             phone::install(&handle);
 
             // Gestures arrive on the keyboard hook thread, which must return
@@ -1943,6 +2058,7 @@ fn main() {
                         Gesture::Tap => {
                             std::thread::spawn(move || toggle_overlay(&app));
                         }
+                        Gesture::Stop => stop_from_keyboard(&app),
                         Gesture::None => {}
                     }
                 }
