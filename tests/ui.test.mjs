@@ -878,9 +878,13 @@ await page.uncheck('[name="auto_update"]');
 await page.fill('[name="opacity"]', "0.5");
 assert.equal(await page.textContent("#opacity-out"), "50% see-through");
 assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--alpha").trim()), "0.5");
+// Pointer speed: a settings file from before it existed shows Normal.
+assert.equal(await page.inputValue('[name="pointer_speed"]'), "normal");
+await page.selectOption('[name="pointer_speed"]', "fast");
 await page.click('#settings button[type="submit"]');
 await page.waitForSelector("#settings", { state: "hidden" });
 const saved = (await calls("save_settings")).at(-1).settings;
+assert.equal(saved.pointer_speed, "fast");
 assert.equal(saved.shortcut, "Ctrl+Shift+K");
 assert.equal(saved.live_shortcut, "Ctrl+Alt+L");
 assert.equal(saved.live_system_audio, true);

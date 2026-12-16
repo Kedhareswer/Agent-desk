@@ -216,8 +216,9 @@ mod imp {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL, VK_LBUTTON, VK_RBUTTON,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL,
+        VK_LBUTTON, VK_RBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetWindowRect, SetCursorPos,
@@ -535,6 +536,40 @@ mod imp {
         }
     }
 
+    /// Press the left button at one point, move to another and let go,
+    /// then put the user's cursor back. A drag cannot be done without the
+    /// real cursor; it is away for about a third of a second. The button
+    /// is always released, whatever happens in between.
+    pub fn drag(from: (i32, i32), to: (i32, i32)) {
+        physical_pixels();
+        // Apps start a drag only once they see the mouse really move, so
+        // each position is followed by a (zero) move event.
+        let nudge = || unsafe {
+            SendInput(&[mouse(MOUSEEVENTF_MOVE, 0)], size_of::<INPUT>() as i32);
+        };
+        unsafe {
+            let mut home = POINT::default();
+            let _ = GetCursorPos(&mut home);
+            let _ = SetCursorPos(from.0, from.1);
+            nudge();
+            sleep(Duration::from_millis(30));
+            SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)], size_of::<INPUT>() as i32);
+            sleep(Duration::from_millis(60));
+            const STEPS: i32 = 12;
+            for i in 1..=STEPS {
+                let x = from.0 + (to.0 - from.0) * i / STEPS;
+                let y = from.1 + (to.1 - from.1) * i / STEPS;
+                let _ = SetCursorPos(x, y);
+                nudge();
+                sleep(Duration::from_millis(15));
+            }
+            sleep(Duration::from_millis(60));
+            SendInput(&[mouse(MOUSEEVENTF_LEFTUP, 0)], size_of::<INPUT>() as i32);
+            sleep(Duration::from_millis(35));
+            let _ = SetCursorPos(home.x, home.y);
+        }
+    }
+
     /// Scroll where the cursor is: positive `lines` goes down / right.
     pub fn scroll(lines: i32, horizontal: bool) {
         let input = if horizontal {
@@ -693,6 +728,7 @@ mod imp {
         act()
     }
     pub fn click(_right: bool, _double: bool) {}
+    pub fn drag(_from: (i32, i32), _to: (i32, i32)) {}
     pub fn scroll(_lines: i32, _horizontal: bool) {}
     pub fn pdf_pages(_path: &str, _max_pages: u32) -> Result<(u32, Vec<Vec<u8>>), String> {
         Err("Reading PDFs works on Windows only.".into())

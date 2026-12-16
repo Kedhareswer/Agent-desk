@@ -12,6 +12,13 @@ the release workflow uses that section as the GitHub Release notes.
 
 ### Added
 
+- **Faster at doing things.** Once Agent Desk has read a window it can send several clicks, typing, shortcuts and scrolls as one batch, instead of stopping to think after each. A task of five steps in one window used to wait on the AI five times and now waits once or twice. Nothing is checked less: every step still shows in the notch, risky ones still ask, and a click is refused if its button is no longer where it was.
+- **Show me where.** Ask "where is…" or "show me how to…" and Agent Desk's pointer goes to the spot and waits there for 20 seconds while it tells you what to do. Nothing is pressed.
+- **Drag.** It can move a file or card, a slider or a divider. A drag always asks first, and borrows your mouse for about a third of a second.
+- **Pointer speed** in Settings → Look: Slow (easier to follow), Normal or Fast.
+- More requests run on your computer without the AI: "scroll down" (also "a bit", "a lot"), "next tab", "previous tab", "new tab", "go back", "go forward", "page down" and "page up".
+- A guide for contributors, a code of conduct, and an issue form for apps Agent Desk does not work well with.
+
 - First launch now guides users through AI sign-in, optional local speech, task capabilities, and privacy choices in three short steps. Screenshots and computer actions start off for new installs; users can finish for local-only use without installing an AI CLI. **Later** now leaves setup available at the next launch.
 - "Open Calculator", "launch Paint" and "switch to Notepad" run on this computer without Claude or Codex and without a screenshot. If two apps or windows match, the notch asks which one. Agent Desk says it opened only after that window is actually there.
 - An exact Teams draft keeps the words you dictated, including line breaks and emoji, and asks which account when two people match. Switching windows leaves the draft in the notch. A send is recorded before the button is pressed, and it is not sent again if that press is interrupted.

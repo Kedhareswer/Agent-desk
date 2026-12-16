@@ -514,7 +514,8 @@ pub fn working(app: &AppHandle, on: bool) {
     if on {
         glow_mode(app, Some("acting"));
     } else {
-        pointer::hide(app);
+        // A pointer left to show the user something stays a little longer.
+        pointer::release(app);
         glow_mode(app, None);
     }
 }
@@ -1404,6 +1405,8 @@ fn halt(app: &AppHandle) {
     state.engine.stop();
     task_finished(app, u64::MAX);
     working(app, false);
+    // Stop also takes away a pointer that was left to show something.
+    pointer::hide(app);
     phone::stopped_here(app);
 }
 

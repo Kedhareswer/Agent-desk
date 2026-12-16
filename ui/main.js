@@ -32,7 +32,7 @@ const STATES = {
   interrupted: ["Stopped unexpectedly", "#ffd58a"],
 };
 const MODELS = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
-const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page"];
+const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page", "pointer_speed"];
 const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "phone_link"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HISTORY_KEY = "agent-desk.history";
@@ -1030,6 +1030,7 @@ async function openSettings() {
   for (const name of TEXT_FIELDS) f[name].value = s[name];
   f.keep_warm_minutes.value = String(s.keep_warm_minutes);
   if (!f.keep_warm_minutes.value) f.keep_warm_minutes.value = "5";
+  if (!f.pointer_speed.value) f.pointer_speed.value = "normal";
   f.opacity.value = s.opacity;
   showOpacity();
   for (const name of TOGGLES) f[name].checked = s[name];

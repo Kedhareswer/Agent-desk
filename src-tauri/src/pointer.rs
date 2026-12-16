@@ -18,6 +18,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, PhysicalPosition};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The generation a "show me where" pointer is being held at (0: none).
+static HELD: AtomicU64 = AtomicU64::new(0);
 static LAST: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 /// Where the pointer last went, for actions without a target (scrolling).
@@ -63,7 +65,14 @@ pub fn glide(app: &AppHandle, x: i32, y: i32) {
         let _ = win.show();
         (cx + 1, cy + 1)
     };
-    let steps = path(from, to);
+    let pace = Pace::parse(
+        &app.state::<crate::App>()
+            .settings
+            .lock()
+            .unwrap()
+            .pointer_speed,
+    );
+    let steps = path(from, to, pace);
     for (px, py) in steps {
         let _ = win.set_position(PhysicalPosition::new(px, py));
         std::thread::sleep(Duration::from_millis(12));
@@ -85,7 +94,26 @@ pub fn hide_soon(app: &AppHandle) {
     });
 }
 
+/// Keep the pointer where it is after the answer ends, for a step that
+/// only shows the user where something is. It goes away on the next glide,
+/// on Stop, or after 20 seconds.
+pub fn hold(app: &AppHandle) {
+    HELD.store(GENERATION.load(Ordering::SeqCst), Ordering::SeqCst);
+    hide_soon(app);
+}
+
+/// The work has ended: hide the pointer unless it is being held to show
+/// the user something.
+pub fn release(app: &AppHandle) {
+    let held = HELD.load(Ordering::SeqCst);
+    if held != 0 && held == GENERATION.load(Ordering::SeqCst) {
+        return;
+    }
+    hide(app);
+}
+
 pub fn hide(app: &AppHandle) {
+    HELD.store(0, Ordering::SeqCst);
     GENERATION.fetch_add(1, Ordering::SeqCst);
     *LAST.lock().unwrap() = None;
     if let Some(win) = app.get_webview_window("pointer") {
@@ -93,16 +121,47 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
-/// Positions for an eased glide: quick start, gentle stop. 18 to 40 steps
-/// of 12 ms, so it takes about a fifth to half a second: slow enough to
-/// follow with the eye, quick enough not to hold the task up.
-pub fn path(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+/// How fast the pointer glides, from the "Pointer speed" setting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pace {
+    Slow,
+    Normal,
+    Fast,
+}
+
+impl Pace {
+    /// Anything unknown (an older settings file) is the normal pace.
+    pub fn parse(setting: &str) -> Pace {
+        match setting.trim() {
+            "slow" => Pace::Slow,
+            "fast" => Pace::Fast,
+            _ => Pace::Normal,
+        }
+    }
+
+    /// The fewest and most 12 ms steps one glide takes.
+    fn steps(self) -> (f64, f64) {
+        match self {
+            Pace::Slow => (40.0, 80.0),
+            Pace::Normal => (18.0, 40.0),
+            Pace::Fast => (7.0, 14.0),
+        }
+    }
+}
+
+/// Positions for an eased glide: quick start, gentle stop. At the normal
+/// pace 18 to 40 steps of 12 ms, so it takes about a fifth to half a
+/// second: slow enough to follow with the eye, quick enough not to hold the
+/// task up. Slow takes about twice as long (0.5 to 1 s), fast about a third
+/// (0.08 to 0.17 s).
+pub fn path(from: (i32, i32), to: (i32, i32), pace: Pace) -> Vec<(i32, i32)> {
     let (dx, dy) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
     let distance = (dx * dx + dy * dy).sqrt();
     if distance < 1.0 {
         return vec![to];
     }
-    let steps = (distance / 25.0).clamp(18.0, 40.0) as i32;
+    let (fewest, most) = pace.steps();
+    let steps = (distance / 25.0).clamp(fewest, most) as i32;
     (1..=steps)
         .map(|s| {
             let t = s as f64 / steps as f64;
@@ -117,16 +176,33 @@ pub fn path(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::path;
+    use super::{path, Pace};
+
+    #[test]
+    fn the_pointer_speed_setting_changes_only_how_long_the_glide_takes() {
+        let len = |pace| path((0, 0), (2000, 900), pace).len();
+        assert!(len(Pace::Fast) < len(Pace::Normal) && len(Pace::Normal) < len(Pace::Slow));
+        assert!(
+            len(Pace::Fast) * 12 <= 170,
+            "fast is under a fifth of a second"
+        );
+        for pace in [Pace::Slow, Pace::Normal, Pace::Fast] {
+            assert_eq!(*path((3, 4), (640, 480), pace).last().unwrap(), (640, 480));
+        }
+        assert_eq!(Pace::parse("fast"), Pace::Fast);
+        assert_eq!(Pace::parse("slow"), Pace::Slow);
+        assert_eq!(Pace::parse(""), Pace::Normal);
+        assert_eq!(Pace::parse("warp"), Pace::Normal);
+    }
 
     #[test]
     fn the_glide_ends_on_the_target_and_eases_out() {
-        let p = path((0, 0), (800, 0));
+        let p = path((0, 0), (800, 0), Pace::Normal);
         assert_eq!(*p.last().unwrap(), (800, 0));
         assert!(p.len() >= 18 && p.len() <= 40);
         // Bigger steps first, smaller at the end.
         assert!(p[0].0 > p[p.len() - 1].0 - p[p.len() - 2].0);
         assert!(p.windows(2).all(|w| w[1].0 >= w[0].0));
-        assert_eq!(path((5, 5), (5, 5)), vec![(5, 5)]);
+        assert_eq!(path((5, 5), (5, 5), Pace::Normal), vec![(5, 5)]);
     }
 }

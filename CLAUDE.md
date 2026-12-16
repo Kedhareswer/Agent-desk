@@ -225,12 +225,29 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   only, never paths), `focus_window`, `find_on_screen` (UI Automation
   elements, numbered), `click` (element number or x/y in the last
   screenshot; Agent Desk's own pointer glides there), `fill` (click a box,
-  replace its text; new lines are Shift+Enter), `scroll`, `type_text`,
+  replace its text; new lines are Shift+Enter), `scroll`, `point_at` (the
+  pointer goes there and stays 20 s; nothing is pressed), `drag` (always
+  asks; the one action that holds the real cursor, ~0.35 s), `type_text`,
   `press_keys` (one chord), `open_path`, `list_folder`, `read_file`
   (text, .docx, PDF as page images), `attach_file` (attach button → upload
   from this device → Open dialog, in one step), `copy_to_clipboard`,
   `read_clipboard`, `run_saved_command` (only commands the user saved in
-  Settings, by name), `look_at_screen`, `wait` (≤ 10 s), `schedule_task`.
+  Settings, by name), `look_at_screen`, `wait` (≤ 10 s), `schedule_task`,
+  and `run_plan` (up to eight of the steps below in one call).
+- **Plans are the main speed lever.** A model round trip is 1–2 s and
+  nothing else in a step comes close, so `run_plan` lets the AI batch steps
+  it already knows: `PLAN_STEPS` (open, switch, look, wait) and, for the AI
+  only, `PLAN_ACT_STEPS` (click, fill, type_text, press_keys, scroll,
+  point_at, copy_to_clipboard). Every step still goes through
+  `checked_call`, so nothing is checked or asked less. Only the last step
+  reads the screen (`describe`): reading between steps would renumber the
+  elements later steps refer to. Instead `resolve_target` refuses a click
+  whose control is not still at the same place with the same name and kind,
+  and the plan stops there and reports the screen. Never weaken that check
+  to make plans go further. Saved sequences take `PLAN_STEPS` only
+  (`validate_plan(.., saved = true)`, `plan_can_be_saved`): element numbers
+  mean nothing later. Commands, drags, files and schedules never go in a
+  plan.
 - **Clicks are judged by what is under the pointer**: the label is read
   (element name, or `ElementFromPoint` for x/y) before asking. Labels like
   Send, Post, Delete, Buy, Pay, Submit, Merge, Save (`uia::
@@ -514,7 +531,9 @@ edge, a soft screen-edge glow while listening.
   `uia::focus_at`); only right/double clicks, screenshot spots and
   elements without those patterns use the real cursor, through
   `uia::at_point`, which puts it back within ~50 ms. Never glide the
-  real cursor. The glide takes 0.2–0.5 s (`pointer::path`) so the eye can
+  real cursor (a `drag` is the exception: it cannot be done without it, so
+  it always asks). The glide takes 0.2–0.5 s (`pointer::path`; the Pointer
+  speed setting makes it about twice or a third of that) so the eye can
   follow it, and the pointer stays where it last worked until the answer
   ends (`working(false)` hides it). Scrolling aims at the window in front
   (`tasks::scroll_point`), never wherever the user's mouse is.
@@ -620,6 +639,11 @@ The app builds and runs on Linux for development; Windows-only parts
 4. Keep `README.md` and this file accurate.
 
 ## Known gaps (not yet verified on real Windows)
+
+- `drag`, `point_at`, plans that click and type (`PLAN_ACT_STEPS`) and the
+  Pointer speed setting have unit tests for parsing, confirmation and
+  timing, but have not been run by hand against real apps. In particular
+  `uia::drag` has never moved anything on a real desktop.
 
 - Actions through the whole app: the MCP server, `open_url` in Chrome and
   the real `claude` and `codex` CLIs were run end to end on Windows from a

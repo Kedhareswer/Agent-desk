@@ -1,6 +1,7 @@
 //! More requests answered on this computer, with no AI round trip and no
 //! screenshot: web addresses, web searches, the user's own folders, saved
-//! commands, one key chord, quoted typing, and the time or date.
+//! commands, one key chord, quoted typing, scrolling, moving between tabs
+//! and pages, and the time or date.
 //!
 //! Pure: it only turns words into Agent Desk's own tool calls. Those calls
 //! then go through `tasks::checked_call` like any step the AI asks for, so
@@ -64,6 +65,27 @@ pub fn parse(request: &str, commands: &[String]) -> Option<Quick> {
     .contains(&lower.as_str())
     {
         return Some(Quick::Date);
+    }
+
+    // Getting around the window in front: "scroll down", "next tab", "go
+    // back". Whole phrases only, so "scroll down to the pricing table" or
+    // "go back to the draft and fix it" still go to the AI.
+    if let Some((direction, amount)) = scroll_words(&lower) {
+        return Some(steps(
+            vec![
+                json!({"name": "scroll", "arguments": {"direction": direction, "amount": amount}}),
+            ],
+            format!("Scrolled {direction}"),
+        ));
+    }
+    if let Some((_, keys, done)) = MOVES
+        .iter()
+        .find(|(words, ..)| words.contains(&lower.as_str()))
+    {
+        return Some(steps(
+            vec![json!({"name": "press_keys", "arguments": {"keys": keys}})],
+            done.to_string(),
+        ));
     }
 
     // Web address: "open github.com", "go to https://example.org/docs".
@@ -157,6 +179,60 @@ pub fn parse(request: &str, commands: &[String]) -> Option<Quick> {
         }
     }
     None
+}
+
+/// Phrases that are one harmless shortcut in the window in front. All of
+/// these chords are in `Keys::is_harmless`, so they run without a question.
+const MOVES: [(&[&str], &str, &str); 7] = [
+    (
+        &["next tab", "go to the next tab", "switch to the next tab"],
+        "Ctrl+Tab",
+        "Next tab",
+    ),
+    (
+        &[
+            "previous tab",
+            "go to the previous tab",
+            "switch to the previous tab",
+            "last tab",
+        ],
+        "Ctrl+Shift+Tab",
+        "Previous tab",
+    ),
+    (
+        &["new tab", "open a new tab", "open new tab"],
+        "Ctrl+T",
+        "New tab",
+    ),
+    (
+        &["go back", "go back a page", "previous page"],
+        "Alt+Left",
+        "Went back",
+    ),
+    (
+        &["go forward", "go forward a page", "next page"],
+        "Alt+Right",
+        "Went forward",
+    ),
+    (&["page down"], "PageDown", "Page down"),
+    (&["page up"], "PageUp", "Page up"),
+];
+
+/// "scroll down", "scroll up a bit", "scroll down a lot": the direction and
+/// how many lines. Nothing else may follow.
+fn scroll_words(lower: &str) -> Option<(&'static str, i64)> {
+    let rest = lower.strip_prefix("scroll ")?;
+    let (direction, rest) = ["down", "up", "left", "right"]
+        .into_iter()
+        .find_map(|d| rest.strip_prefix(d).map(|r| (d, r.trim())))?;
+    let amount = match rest {
+        "" => 8,
+        "a bit" | "a little" | "a little bit" | "slightly" => 3,
+        "more" | "a bit more" | "a little more" => 5,
+        "a lot" | "a lot more" | "far" => 20,
+        _ => return None,
+    };
+    Some((direction, amount))
 }
 
 fn steps(steps: Vec<Value>, done: String) -> Quick {
@@ -419,6 +495,49 @@ mod tests {
         assert_eq!(parse("What time is it?", &[]), Some(Quick::Time));
         assert_eq!(parse("what's the date", &[]), Some(Quick::Date));
         assert_eq!(parse("what time is it in Tokyo", &[]), None);
+    }
+
+    #[test]
+    fn getting_around_needs_no_ai() {
+        let step = |r: &str| match parse(r, &[]) {
+            Some(Quick::Steps { steps, .. }) => steps[0].clone(),
+            other => panic!("{r}: {other:?}"),
+        };
+        assert_eq!(
+            step("Scroll down."),
+            json!({"name":"scroll","arguments":{"direction":"down","amount":8}})
+        );
+        assert_eq!(step("scroll up a bit")["arguments"]["amount"], 3);
+        assert_eq!(step("please scroll down a lot")["arguments"]["amount"], 20);
+        assert_eq!(step("scroll right")["arguments"]["direction"], "right");
+        assert_eq!(step("next tab")["arguments"]["keys"], "Ctrl+Tab");
+        assert_eq!(step("Previous tab")["arguments"]["keys"], "Ctrl+Shift+Tab");
+        assert_eq!(step("open a new tab")["arguments"]["keys"], "Ctrl+T");
+        assert_eq!(step("go back")["arguments"]["keys"], "Alt+Left");
+        assert_eq!(step("go forward")["arguments"]["keys"], "Alt+Right");
+        assert_eq!(step("page down")["arguments"]["keys"], "PageDown");
+        // Every one of these shortcuts runs without a question.
+        for (_, keys, _) in MOVES {
+            assert!(
+                crate::actions::parse_keys(keys).unwrap().is_harmless(),
+                "{keys}"
+            );
+        }
+        // Anything more than the bare phrase is a request for the AI.
+        for r in [
+            "scroll down to the pricing table",
+            "scroll",
+            "scroll downwards",
+            "scroll down and click buy",
+            "go back to the draft and fix it",
+            "next tab and close it",
+            "how do I open a new tab",
+            "back",
+            "close tab",
+            "reload",
+        ] {
+            assert_eq!(parse(r, &[]), None, "{r}");
+        }
     }
 
     #[test]

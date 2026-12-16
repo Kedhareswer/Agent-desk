@@ -52,7 +52,8 @@ mean?"* is all you need to say.
 | 🎙️ **Talk** | Hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd>, speak, release. |
 | ⌨️ **Type** | Tap <kbd>Ctrl</kbd> + <kbd>Alt</kbd> and the notch opens a text box. |
 | 📋 **Paste back** | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> drops the answer into the app you came from. |
-| 🖱️ **Do things** | Opens pages and apps, clicks, types, scrolls, attaches files, reads Word and PDF. Asks before anything risky. |
+| 🖱️ **Do things** | Opens pages and apps, clicks, types, scrolls, drags, attaches files, reads Word and PDF. Several steps in a window go out as one batch, so it does not stop to think between them. Asks before anything risky. |
+| 👉 **Show me where** | *"Where do I change the font?"* Its own pointer goes there and waits, and it tells you what to do. Nothing is pressed. |
 | ⏰ **Schedules** | *"Every weekday at 9, open my calendar and summarise today."* |
 | 🤝 **Work with me** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> follows a call and speaks up only when it can help. |
 | 🔊 **Read aloud, pin, history** | Hear an answer, keep it open, or find an old one with <kbd>Ctrl</kbd> + <kbd>H</kbd>. |
@@ -72,6 +73,8 @@ else, or anything with a second instruction in it, goes to the AI as usual.
 | `Open my downloads` (documents, desktop, pictures, music, videos) | Opens the folder. |
 | `Run Build site` | Runs a command you saved in Settings, after you allow it. |
 | `Press Ctrl+T` · `Type "Hello, Sam"` | One key chord, or exactly the quoted words. |
+| `Scroll down` · `Scroll up a bit` · `Scroll down a lot` | Scrolls the window in front. |
+| `Next tab` · `Previous tab` · `New tab` · `Go back` · `Go forward` · `Page down` | The matching shortcut in the window in front. |
 | `What time is it?` · `What's the date?` | Answered from the clock. |
 
 Steps that open, type or press need desktop actions turned on in Settings, and
@@ -263,6 +266,9 @@ automatic updates. Settings open inside the notch, like everything else.
 
 Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
+Agent Desk moves its own pointer, never yours. **Settings → Look → Pointer
+speed** makes it slower (easier to follow) or faster.
+
 ## When something's off
 
 | Problem | Try this |
@@ -323,6 +329,14 @@ npm test
 lint` checks formatting, Clippy and versions. The GIFs above are recorded
 from the real interface with `node scripts/record-demo.mjs` (needs ffmpeg).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for pull requests and releases.
+
+## Contributing
+
+Bug reports, "this app does not work" reports, ideas and pull requests are
+all welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to raise an issue,
+how to get the code running, and what a pull request needs. Be kind:
+[Code of Conduct](CODE_OF_CONDUCT.md). Security problems go through
+[SECURITY.md](SECURITY.md), not a public issue.
 
 ## License
 

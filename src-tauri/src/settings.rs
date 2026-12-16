@@ -71,6 +71,10 @@ pub struct Settings {
     pub codex_home: String,
     /// The setup screen has been completed once.
     pub setup_done: bool,
+    /// How fast Agent Desk's own pointer glides to where it acts: "slow"
+    /// (easier to follow), "normal" or "fast". Only the glide changes;
+    /// every check before a click is the same.
+    pub pointer_speed: String,
 }
 
 impl Default for Settings {
@@ -112,6 +116,7 @@ impl Default for Settings {
             claude_config_dir: String::new(),
             codex_home: String::new(),
             setup_done: false,
+            pointer_speed: "normal".into(),
         }
     }
 }
@@ -147,6 +152,7 @@ mod tests {
         assert!(!old.actions_enabled && !old.include_screen);
         assert!(old.always_allow.is_empty() && old.commands.is_empty() && old.sequences.is_empty());
         assert!(old.browser_profiles.is_empty());
+        assert_eq!(old.pointer_speed, "normal");
         let mut s = Settings::default();
         s.always_allow.push("press_keys".into());
         assert!(s.always_allows("press_keys"));

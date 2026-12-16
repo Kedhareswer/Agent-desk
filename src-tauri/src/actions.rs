@@ -171,6 +171,19 @@ pub enum Action {
         lines: i32,
         horizontal: bool,
     },
+    /// Show where something is, without pressing it.
+    PointAt {
+        target: Target,
+        label: String,
+    },
+    /// Press the mouse at one place and let go at another. The labels are
+    /// what is under each end, filled in before asking.
+    Drag {
+        from: Target,
+        to: Target,
+        label: String,
+        to_label: String,
+    },
     OpenPath {
         path: String,
     },
@@ -236,7 +249,32 @@ pub const PLAN_STEPS: &[&str] = &[
     "wait",
 ];
 
+/// Steps the AI may also put in one plan, so a run of clicks and typing in
+/// a window it has already read costs one round trip instead of one each.
+/// Every step still goes through the same checks and questions, and a
+/// click by number is refused if that control is no longer where it was.
+/// Never in a saved sequence: element numbers mean nothing later.
+pub const PLAN_ACT_STEPS: &[&str] = &[
+    "click",
+    "fill",
+    "type_text",
+    "press_keys",
+    "scroll",
+    "point_at",
+    "copy_to_clipboard",
+];
+
 pub const PLAN_LIMIT: usize = 8;
+
+/// Whether a finished plan can be offered as "Save steps": only plans made
+/// of steps that are looked up again each time.
+pub fn plan_can_be_saved(steps: &[Value]) -> bool {
+    steps.iter().all(|s| {
+        s.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|k| PLAN_STEPS.contains(&k))
+    })
+}
 
 /// One saved run: the steps, with `{app}`, `{recipient}` and `{text}`
 /// standing in for values the user can change. Nothing here is a window
@@ -253,9 +291,10 @@ pub fn plan_may_continue(started: u64, now: u64, busy: bool) -> bool {
     busy && now == started
 }
 
-/// Check every step before any of them runs. `allow_draft` is for a saved
-/// sequence, whose last step may show a draft.
-pub fn validate_plan(steps: &[Value], allow_draft: bool, now: i64) -> Result<(), String> {
+/// Check every step before any of them runs. `saved` is for a sequence the
+/// user saved: its last step may show a draft, and it may not click or
+/// type (see `PLAN_ACT_STEPS`).
+pub fn validate_plan(steps: &[Value], saved: bool, now: i64) -> Result<(), String> {
     if steps.is_empty() || steps.len() > PLAN_LIMIT {
         return Err("Give between one and eight steps.".into());
     }
@@ -263,12 +302,13 @@ pub fn validate_plan(steps: &[Value], allow_draft: bool, now: i64) -> Result<(),
         let kind = step.get("name").and_then(Value::as_str).unwrap_or("");
         let arguments = step.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let draft = kind == "preview_draft";
-        if draft && !(allow_draft && i + 1 == steps.len()) {
+        if draft && !(saved && i + 1 == steps.len()) {
             return Err("A draft can only be the last step of a saved sequence.".into());
         }
-        if !draft && !PLAN_STEPS.contains(&kind) {
+        let known = PLAN_STEPS.contains(&kind) || (!saved && PLAN_ACT_STEPS.contains(&kind));
+        if !draft && !known {
             return Err(format!(
-                "The plan contains an unsupported step \"{kind}\". It cannot click, type, or run a command on its own."
+                "The plan contains an unsupported step \"{kind}\". A plan cannot run a command, drag, attach or read files, or schedule; call those on their own."
             ));
         }
         if draft {
@@ -375,8 +415,8 @@ pub fn tool_definitions() -> Value {
     };
     json!([
         tool("preview_draft","Show an editable draft for the user to review. Supply the exact body and optionally the Teams recipient. Finish the turn after this tool.",json!({"body":{"type":"string","maxLength":32000},"recipient":{"type":"string","maxLength":120}}),&["body"]),
-        tool("run_plan","Execute up to eight independent, ordered navigation or inspection steps locally in one call. Each step uses the normal action permissions. Stops on refusal or failure. Use a separate call if a later step needs an earlier result.",
-          json!({"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","required":["name","arguments"],"properties":{"name":{"enum":["open_app","focus_window","open_url","find_on_screen","list_browser_profiles","wait"]},"arguments":{"type":"object"}}}}}),&["steps"]),
+        tool("run_plan","Run up to eight ordered steps in one call, with no wait for you between them: far faster than one call per step. Each step uses the normal permissions and questions. After find_on_screen you can batch several click, fill, type_text, press_keys and scroll steps on that same window (element numbers stay valid inside one plan as long as the controls do not move; a step whose control changed is refused and the plan stops there). Returns what the screen shows at the end. Use a separate call when a later step needs something only an earlier result can tell you, such as a number from a list you have not read yet.",
+          json!({"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","required":["name","arguments"],"properties":{"name":{"enum":["open_app","focus_window","open_url","find_on_screen","list_browser_profiles","wait","click","fill","type_text","press_keys","scroll","point_at","copy_to_clipboard"]},"arguments":{"type":"object"}}}}}),&["steps"]),
         tool("open_url",
             "Open a web page in the user's own browser (their real profile, already signed in). Use for websites and web apps (GitHub, Gmail, Google Calendar, Slack, Teams on the web...). Only http and https links.",
             json!({
@@ -414,6 +454,20 @@ pub fn tool_definitions() -> Value {
                 "direction": { "type": "string", "enum": ["down", "up", "left", "right"] },
                 "amount": { "type": "integer", "description": "Lines, 1 to 30 (default 5)" }
             }), &["direction"]),
+        tool("point_at",
+            "Show the user where something is without pressing it: Agent Desk's own pointer goes there and stays for a while. Use it when the user asks where something is, or wants to be shown how to do it themselves. Give `element` (a number from find_on_screen) or `x` and `y` (pixels in the most recent screenshot).",
+            json!({
+                "element": { "type": "integer" },
+                "x": { "type": "integer" }, "y": { "type": "integer" }
+            }), &[]),
+        tool("drag",
+            "Press the mouse at one place, move, and let go at another: move a file or a card, a slider, a divider, or select a range. Give where it starts (`from_element`, or `from_x` and `from_y`) and where it ends (`to_element`, or `to_x` and `to_y`). Always waits for the user's OK. Prefer click and fill when they can do the job.",
+            json!({
+                "from_element": { "type": "integer" },
+                "from_x": { "type": "integer" }, "from_y": { "type": "integer" },
+                "to_element": { "type": "integer" },
+                "to_x": { "type": "integer" }, "to_y": { "type": "integer" }
+            }), &[]),
         tool("open_path",
             "Open a file in its usual app, or a folder in File Explorer. Paths may start with ~ or be relative to the user's home folder (e.g. Documents\\Reports). Opening a program or script needs the user's OK.",
             json!({ "path": { "type": "string" } }), &["path"]),
@@ -510,10 +564,16 @@ fn path_arg(args: &Value) -> Result<String, String> {
 }
 
 fn target(args: &Value) -> Result<Target, String> {
-    if let Some(id) = args.get("element").and_then(Value::as_u64) {
+    target_named(args, "")
+}
+
+/// A target whose keys carry a prefix: "from_element", "to_x"...
+fn target_named(args: &Value, prefix: &str) -> Result<Target, String> {
+    let get = |key: &str| args.get(format!("{prefix}{key}"));
+    if let Some(id) = get("element").and_then(Value::as_u64) {
         return Ok(Target::Element(id as usize));
     }
-    match (args.get("x").and_then(Value::as_i64), args.get("y").and_then(Value::as_i64)) {
+    match (get("x").and_then(Value::as_i64), get("y").and_then(Value::as_i64)) {
         (Some(x), Some(y)) if (0..20_000).contains(&x) && (0..20_000).contains(&y) => {
             Ok(Target::Point(x as i32, y as i32))
         }
@@ -784,6 +844,22 @@ pub fn parse(
             };
             Action::Scroll { lines, horizontal }
         }
+        "point_at" => Action::PointAt {
+            target: target(args)?,
+            label: String::new(),
+        },
+        "drag" => {
+            let (from, to) = (target_named(args, "from_")?, target_named(args, "to_")?);
+            if from == to {
+                return Err("A drag needs two different places.".into());
+            }
+            Action::Drag {
+                from,
+                to,
+                label: String::new(),
+                to_label: String::new(),
+            }
+        }
         "open_path" => Action::OpenPath {
             path: path_arg(args)?,
         },
@@ -942,6 +1018,8 @@ impl Action {
             Action::Click { .. } => "click",
             Action::Fill { .. } => "fill",
             Action::Scroll { .. } => "scroll",
+            Action::PointAt { .. } => "point_at",
+            Action::Drag { .. } => "drag",
             Action::OpenPath { .. } => "open_path",
             Action::ListFolder { .. } => "list_folder",
             Action::ReadFile { .. } => "read_file",
@@ -999,6 +1077,7 @@ impl Action {
             | Action::OpenUrl { .. }
             | Action::AttachFile { .. }
             | Action::Click { .. }
+            | Action::Drag { .. }
             | Action::PressKeys { .. }
             | Action::TypeText { .. }
             | Action::RunCommand { .. } => false,
@@ -1036,6 +1115,7 @@ impl Action {
                 | Action::ListProfiles { .. }
                 | Action::FindOnScreen { .. }
                 | Action::Scroll { .. }
+                | Action::PointAt { .. }
                 | Action::ListFolder { .. }
                 | Action::ReadFile { .. }
                 | Action::ReadClipboard => false,
@@ -1045,6 +1125,8 @@ impl Action {
                     crate::uia::is_consequential_label(label)
                         || (label.trim().is_empty() && matches!(target, Target::Point(..)))
                 }
+                // A drag can move, drop or delete whatever it picks up.
+                Action::Drag { .. } => true,
                 // New lines are typed as Shift+Enter: filling never sends.
                 Action::Fill { .. } => false,
                 Action::OpenPath { path } => {
@@ -1123,6 +1205,22 @@ impl Action {
                     (true, false) => "left",
                 };
                 format!("Scroll {dir}")
+            }
+            Action::PointAt { label, .. } if label.is_empty() => "Show where it is".into(),
+            Action::PointAt { label, .. } => {
+                format!("Show \u{201c}{}\u{201d}", short(label, 50))
+            }
+            Action::Drag {
+                label, to_label, ..
+            } => {
+                let name = |l: &str| {
+                    if l.is_empty() {
+                        "a spot on screen".to_string()
+                    } else {
+                        format!("\u{201c}{}\u{201d}", short(l, 30))
+                    }
+                };
+                format!("Drag {} to {}", name(label), name(to_label))
             }
             Action::OpenPath { path } => format!("Open {}", short(&tail(path), 60)),
             Action::ListFolder { path } => format!("Look in {}", short(&tail(path), 60)),
@@ -1869,6 +1967,8 @@ mod tests {
                 "click",
                 "fill",
                 "scroll",
+                "point_at",
+                "drag",
                 "open_path",
                 "list_folder",
                 "read_file",
@@ -1967,21 +2067,39 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_cannot_click_type_or_run_ahead_of_the_user() {
+    fn a_plan_cannot_run_drag_or_read_files_and_a_saved_one_cannot_click() {
         let now = now();
         let ok = json!([
             {"name":"open_app","arguments":{"name":"Calculator"}},
             {"name":"wait","arguments":{"seconds":1}}
         ]);
         assert!(validate_plan(ok.as_array().unwrap(), false, now).is_ok());
+        assert!(plan_can_be_saved(ok.as_array().unwrap()));
+        // Clicks and typing in a window already read: one call, not four.
+        let acts = json!([
+            {"name":"fill","arguments":{"element":4,"text":"hello"}},
+            {"name":"click","arguments":{"element":7}},
+            {"name":"press_keys","arguments":{"keys":"Tab"}},
+            {"name":"scroll","arguments":{"direction":"down"}}
+        ]);
+        assert!(validate_plan(acts.as_array().unwrap(), false, now).is_ok());
+        // Element numbers mean nothing later, so they are never saved.
+        assert!(validate_plan(acts.as_array().unwrap(), true, now).is_err());
+        assert!(!plan_can_be_saved(acts.as_array().unwrap()));
+        // A step in a plan is still checked like any other.
+        let bad = json!([{"name":"click","arguments":{}}]);
+        assert!(validate_plan(bad.as_array().unwrap(), false, now).is_err());
         for kind in [
-            "click",
-            "type_text",
-            "press_keys",
             "run_saved_command",
             "preview_draft",
+            "drag",
+            "attach_file",
+            "read_file",
+            "open_path",
+            "schedule_task",
+            "run_plan",
         ] {
-            let steps = json!([{"name":kind,"arguments":{"text":"hi","body":"hi","name":"x","keys":"Enter"}}]);
+            let steps = json!([{"name":kind,"arguments":{"text":"hi","body":"hi","name":"x","keys":"Enter","path":"a.txt","from_element":1,"to_element":2}}]);
             assert!(
                 validate_plan(steps.as_array().unwrap(), false, now).is_err(),
                 "{kind}"
@@ -1992,6 +2110,50 @@ mod tests {
         assert!(!plan_may_continue(3, 4, true), "stop changes the turn");
         assert!(!plan_may_continue(3, 3, false));
         assert!(plan_may_continue(3, 3, true));
+    }
+
+    #[test]
+    fn pointing_never_asks_and_a_drag_always_does() {
+        let point = parse("point_at", &json!({"element": 3}), &[], now()).unwrap();
+        assert_eq!(point.kind(), "point_at");
+        assert!(!point.needs_confirmation(false) && !point.must_ask(false, true, false));
+        assert!(parse("point_at", &json!({}), &[], now()).is_err());
+
+        let drag = parse(
+            "drag",
+            &json!({"from_element": 3, "to_x": 400, "to_y": 220}),
+            &[],
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            drag,
+            Action::Drag {
+                from: Target::Element(3),
+                to: Target::Point(400, 220),
+                label: String::new(),
+                to_label: String::new()
+            }
+        );
+        assert!(drag.needs_confirmation(false), "a drag can move or delete");
+        assert!(!drag.can_always_allow());
+        assert_eq!(drag.summary(), "Drag a spot on screen to a spot on screen");
+        // Both ends are needed, and they must differ.
+        assert!(parse("drag", &json!({"from_element": 3}), &[], now()).is_err());
+        assert!(parse(
+            "drag",
+            &json!({"from_element": 3, "to_element": 3}),
+            &[],
+            now()
+        )
+        .is_err());
+        assert!(parse(
+            "drag",
+            &json!({"from_x": -1, "from_y": 2, "to_element": 3}),
+            &[],
+            now()
+        )
+        .is_err());
     }
 
     #[test]

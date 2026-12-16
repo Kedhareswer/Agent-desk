@@ -114,10 +114,19 @@ fn confirm_opened(name: &str, before: &[isize], active: &dyn Fn() -> bool) -> Re
 }
 
 /// Run plan steps one at a time. Stop takes effect before the next step.
-fn run_steps(app: &AppHandle, steps: &[Value], turn: u64) -> mcp::ToolResult {
+///
+/// Only the last step describes the screen afterwards. Reading it between
+/// steps would renumber the elements the later steps refer to; instead each
+/// click checks that its control is still where it was, and the plan stops
+/// if it is not.
+///
+/// `describe_last`: the last step hands back what the screen shows. For the
+/// AI, which acts on it next; not for steps run on the device, where nobody
+/// reads it and reading the screen would count as taking in private data.
+fn run_steps(app: &AppHandle, steps: &[Value], turn: u64, describe_last: bool) -> mcp::ToolResult {
     let state = app.state::<App>();
     let mut content = Vec::new();
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
         if !actions::plan_may_continue(turn, state.engine.current_turn(), state.engine.is_busy()) {
             content.extend(mcp::ToolResult::error("Stopped.").content);
             return mcp::ToolResult {
@@ -125,14 +134,26 @@ fn run_steps(app: &AppHandle, steps: &[Value], turn: u64) -> mcp::ToolResult {
                 is_error: true,
             };
         }
+        let name = step["name"].as_str().unwrap_or("");
         let result = checked_call(
             app,
-            step["name"].as_str().unwrap_or(""),
+            name,
             step.get("arguments").unwrap_or(&Value::Null),
             turn,
+            describe_last && i + 1 == steps.len(),
         );
         content.extend(result.content);
         if result.is_error {
+            // Say how far it got and what the screen shows now, so the AI
+            // can carry on from there without another look.
+            if describe_last && i > 0 {
+                let seen = after_step(app, "", true);
+                content.push(json!({ "type": "text", "text": format!(
+                    "Step {} of {} ({name}) was not done; the steps before it were. {seen}",
+                    i + 1,
+                    steps.len()
+                ) }));
+            }
             return mcp::ToolResult {
                 content,
                 is_error: true,
@@ -164,16 +185,24 @@ fn handle_call(app: &AppHandle, name: &str, args: &Value) -> mcp::ToolResult {
         if let Err(e) = actions::validate_plan(&steps, false, platform::local_stamp()) {
             return mcp::ToolResult::error(e);
         }
-        let result = run_steps(app, &steps, turn);
-        if !result.is_error {
+        let result = run_steps(app, &steps, turn, true);
+        if !result.is_error && actions::plan_can_be_saved(&steps) {
             let _ = app.emit_to("main", "sequence", json!({ "steps": steps }));
         }
         return result;
     }
-    checked_call(app, name, args, turn)
+    checked_call(app, name, args, turn, true)
 }
 
-fn checked_call(app: &AppHandle, name: &str, args: &Value, turn: u64) -> mcp::ToolResult {
+/// `describe`: hand back what the screen shows after a click, typing or a
+/// scroll. False for every step of a plan but its last.
+fn checked_call(
+    app: &AppHandle,
+    name: &str,
+    args: &Value,
+    turn: u64,
+    describe: bool,
+) -> mcp::ToolResult {
     let state = app.state::<App>();
     if state.engine.current_turn() != turn || !state.engine.is_busy() {
         return mcp::ToolResult::error("Stopped.");
@@ -221,15 +250,29 @@ fn checked_call(app: &AppHandle, name: &str, args: &Value, turn: u64) -> mcp::To
     };
     // A click is judged by what is under the pointer, so find that first.
     let point = match &mut action {
-        Action::Click { target, label, .. } | Action::Fill { target, label, .. } => {
-            match resolve_target(app, *target) {
-                Ok((x, y, name)) => {
-                    *label = name;
-                    Some((x, y))
-                }
-                Err(e) => return mcp::ToolResult::error(e),
+        Action::Click { target, label, .. }
+        | Action::Fill { target, label, .. }
+        | Action::PointAt { target, label } => match resolve_target(app, *target) {
+            Ok((x, y, name)) => {
+                *label = name;
+                Some((x, y))
             }
-        }
+            Err(e) => return mcp::ToolResult::error(e),
+        },
+        // Both ends are named in the question the user answers.
+        Action::Drag {
+            from,
+            to,
+            label,
+            to_label,
+        } => match (resolve_target(app, *from), resolve_target(app, *to)) {
+            (Ok((x, y, name)), Ok((_, _, end))) => {
+                *label = name;
+                *to_label = end;
+                Some((x, y))
+            }
+            (Err(e), _) | (_, Err(e)) => return mcp::ToolResult::error(e),
+        },
         _ => None,
     };
     // Paths are judged by where they really lead (a link named
@@ -355,6 +398,7 @@ fn checked_call(app: &AppHandle, name: &str, args: &Value, turn: u64) -> mcp::To
                 Action::Fill { .. }
                     | Action::TypeText { .. }
                     | Action::Click { .. }
+                    | Action::Drag { .. }
                     | Action::PressKeys { .. }
             )
         {
@@ -364,7 +408,7 @@ fn checked_call(app: &AppHandle, name: &str, args: &Value, turn: u64) -> mcp::To
                 crate::recovery::checkpoint(&state.dir, pending)?;
             }
         }
-        execute(app, &action, point)
+        execute(app, &action, point, describe)
     })();
     // Normally the working state ends with the answer. A step that came in
     // with no answer streaming (nothing will end it) ends it itself, so the
@@ -502,10 +546,22 @@ fn read_screen(
     Ok((text, count))
 }
 
+/// How long the screen is given to settle after a click before it is read.
+const SETTLE: Duration = Duration::from_millis(500);
+/// The pause between two steps of one plan. Shorter, because nothing is
+/// read: the next step checks its own control is still there, and is
+/// refused (never misplaced) if the screen is still changing.
+const BETWEEN_STEPS: Duration = Duration::from_millis(300);
+
 /// After a click or typing: wait for the screen to settle, then describe
 /// the window in front (a dialog or menu that just opened included).
-fn after_step(app: &AppHandle, done: &str) -> String {
-    std::thread::sleep(Duration::from_millis(500));
+/// Without `describe` (a step in the middle of a plan) it only waits.
+fn after_step(app: &AppHandle, done: &str, describe: bool) -> String {
+    if !describe {
+        std::thread::sleep(BETWEEN_STEPS);
+        return done.to_string();
+    }
+    std::thread::sleep(SETTLE);
     let ours = overlay(app).map(|w| own_hwnd(&w)).unwrap_or(0);
     let front = platform::foreground().hwnd;
     if front == ours || front == 0 {
@@ -749,6 +805,7 @@ fn execute(
     app: &AppHandle,
     action: &Action,
     point: Option<(i32, i32)>,
+    describe: bool,
 ) -> Result<(mcp::ToolResult, String), String> {
     let state = app.state::<App>();
     let turn = state.engine.current_turn();
@@ -975,7 +1032,7 @@ fn execute(
             // Hand back what the screen shows now, so the AI does not need
             // a separate look before its next step.
             Ok((
-                mcp::ToolResult::text(after_step(app, "Clicked.")),
+                mcp::ToolResult::text(after_step(app, "Clicked.", describe)),
                 String::new(),
             ))
         }
@@ -994,7 +1051,7 @@ fn execute(
             }
             platform::type_text(text, true, || active() && uia::focused_at(x, y))?;
             Ok((
-                mcp::ToolResult::text(after_step(app, "Typed.")),
+                mcp::ToolResult::text(after_step(app, "Typed.", describe)),
                 String::new(),
             ))
         }
@@ -1012,7 +1069,46 @@ fn execute(
             uia::at_point(x, y, || uia::scroll(*lines, *horizontal));
             crate::pointer::hide_soon(app);
             Ok((
-                mcp::ToolResult::text(after_step(app, "Scrolled.")),
+                mcp::ToolResult::text(after_step(app, "Scrolled.", describe)),
+                String::new(),
+            ))
+        }
+        Action::PointAt { label, .. } => {
+            let (x, y) = point.ok_or("Nowhere to point.")?;
+            crate::pointer::glide(app, x, y);
+            // It stays after the answer ends, so the user can go there.
+            crate::pointer::hold(app);
+            let what = if label.is_empty() {
+                "that spot".to_string()
+            } else {
+                format!("\"{label}\"")
+            };
+            done(&format!(
+                "Agent Desk's pointer is now on {what} and stays there for 20 seconds. Nothing was pressed. Tell the user what to do there."
+            ))
+        }
+        Action::Drag {
+            from,
+            to,
+            label,
+            to_label,
+        } => {
+            // Both ends again, now that the user has said yes: the same
+            // things must still be there.
+            let (x1, y1, a) = resolve_target(app, *from)?;
+            let (x2, y2, b) = resolve_target(app, *to)?;
+            if point != Some((x1, y1)) || a != *label || b != *to_label {
+                return Err("The destination changed. Inspect the window again.".into());
+            }
+            crate::pointer::glide(app, x1, y1);
+            if !active() {
+                return Err("Stopped.".into());
+            }
+            uia::drag((x1, y1), (x2, y2));
+            crate::pointer::glide(app, x2, y2);
+            crate::pointer::hide_soon(app);
+            Ok((
+                mcp::ToolResult::text(after_step(app, "Dragged.", describe)),
                 String::new(),
             ))
         }
@@ -1085,7 +1181,11 @@ fn execute(
             }
             attach(app, &full)?;
             Ok((
-                mcp::ToolResult::text(after_step(app, &format!("Attached {}.", full.display()))),
+                mcp::ToolResult::text(after_step(
+                    app,
+                    &format!("Attached {}.", full.display()),
+                    describe,
+                )),
                 String::new(),
             ))
         }
@@ -1313,7 +1413,7 @@ pub fn run_sequence(app: AppHandle, sequence: actions::Sequence) -> Result<u64, 
             scheduled: false,
         },
     );
-    let result = run_steps(&app, &steps, turn);
+    let result = run_steps(&app, &steps, turn, false);
     state.engine.end_local(turn);
     let note = result
         .content
@@ -1378,7 +1478,7 @@ pub fn run_quick(app: &AppHandle, quick: crate::quick::Quick, forced: bool) -> R
     std::thread::spawn(move || {
         let state = app.state::<App>();
         let result = match state.desktop.try_lock() {
-            Ok(_desktop) => run_steps(&app, &steps, turn),
+            Ok(_desktop) => run_steps(&app, &steps, turn, false),
             Err(_) => mcp::ToolResult::error("A desktop action is already running."),
         };
         let outcome = if result.is_error {
