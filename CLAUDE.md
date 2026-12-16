@@ -227,7 +227,7 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   only, never paths), `focus_window`, `find_on_screen` (UI Automation
   elements, numbered), `click` (element number or x/y in the last
   screenshot; Agent Desk's own pointer glides there), `fill` (click a box,
-  replace its text; new lines are Shift+Enter), `scroll`, `point_at` (the
+  replace its text; new lines are Shift+Enter, and a fill with one asks), `scroll`, `point_at` (the
   pointer goes there and stays 20 s; nothing is pressed), `drag` (always
   asks; the one action that holds the real cursor, ~0.35 s), `type_text`,
   `press_keys` (one chord), `open_path`, `list_folder`, `read_file`
@@ -271,8 +271,11 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   `actions.rs`, classify it in `needs_confirmation`, carry it out in
   `tasks::execute`, and add tests.
 - **Confirmation policy** (`Action::needs_confirmation`): asks first for
-  consequential clicks (above), opening a program or script,
-  typing that contains a new line (Enter), every key chord except plain
+  consequential clicks (above; the label of a parent button that
+  `press_at` could press counts too, `uia::element_at`), opening a
+  program or script, opening a console or system tool
+  (`is_powerful_app`: Terminal, cmd, PowerShell, regedit, WSL…), typing,
+  filling or copying text that contains a new line (Enter), every key chord except plain
   navigation and editing (Tab, arrows, Esc, Home/End, Page Up/Down,
   Ctrl+T/L/F/C/V/A/Z,
   Ctrl+Tab, Ctrl+1–9, Alt+Left/Right/Tab), every saved command, and every
@@ -284,13 +287,18 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
 - **Conversation rules** (`Action::must_ask`): once `read_file`,
   `list_folder` or `read_clipboard` ran in a conversation (`private_data`,
   reset by New), every `open_url` asks and cannot be always-allowed, so
-  data cannot leave in a link. A link with a query or fragment over 64
-  characters always asks. In a scheduled turn every step asks. While a step
+  data cannot leave in a link. Once `read_file`, `list_folder` or
+  `read_clipboard` ran (`local_data`; the screen alone does not count),
+  every `type_text`, `fill` and `copy_to_clipboard` asks too, with no
+  "Always allow", so it cannot leave in a form either. A link with a query
+  or fragment over 64 characters always asks; a link with a user name
+  before the host (`https://bank.com@evil.example`) is refused. In a scheduled turn every step asks. While a step
   waits for the user, every other action is refused, and clicks on Agent
   Desk's own windows are refused (`refuse_own_window`).
 - **Always allow** (`can_always_allow`, `allow_key`) is per chord for keys,
   per extension for `open_path`, per label for clicks, per name for saved
-  commands; never for schedules, programs, attachments or links. The
+  commands; never for schedules, programs, attachments, links, clicks,
+  drags, typing, filling or copying. The
   `action` event carries `always: false` to hide the button.
 - **Typed text** goes through `clean_typed_text`: `\r` and `\r\n` become
   `\n` (Enter), other control characters except tab are refused.
@@ -302,8 +310,10 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
 - **Window security**: a strict CSP in `tauri.conf.json` (no inline
   scripts; `glow.js` holds the glow page's script). App commands are
   declared in `build.rs` (`AppManifest`), so each is a permission; only the
-  `main` window gets them (`capabilities/default.json`), the glow window
-  only listens for events (`capabilities/glow.json`). A new command must be
+  `main` window gets them (`capabilities/default.json`, which grants only
+  event listen/unlisten and start-dragging from Tauri's core: no
+  `core:default`, so the page cannot emit events the Rust side listens to,
+  or change the tray), the glow window only listens for events (`capabilities/glow.json`). A new command must be
   added to both `build.rs` and `default.json`. `tests/csp.test.mjs` loads
   both pages under the policy.
 - **Shown before it runs.** Every step is emitted as an `action` event
@@ -347,9 +357,17 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
 - Pairing needs the QR code on screen (topics and a 256-bit secret in the
   URL's fragment, never sent to a server), the pairing password
   (PBKDF2-SHA256, 600 000 rounds, salt = the secret) and Allow at the
-  computer. The code works once, for 10 minutes. The phone then gets its own
-  random 256-bit key, stored on the computer with DPAPI and on the phone
+  computer. The code works once, for 10 minutes. The hello carries a
+  one-time P-256 public key; on Allow the computer makes its own and sends
+  the phone's own random 256-bit key inside a box sealed with
+  HKDF-SHA256(ECDH, salt = the secret, `PAIR_INFO`) (`box_key`,
+  `crypto.js` `boxKey`). So a password guessed later from a hello cached on
+  the relay still does not reveal the phone's key. A hello without the key
+  is refused. The key is stored on the computer with DPAPI and on the phone
   wrapped by the password.
+- Parts are only kept from a linked phone, or `pair` while a pairing is
+  open; the first copy of a part wins (both joiners). curl runs with
+  `-g --proto =https,http`.
 - Every message: AES-256-GCM, additional data `agent-desk/1/<device>/<up|down>`,
   a counter that must increase (stored, so restarts cannot replay) and a time
   stamp within 10 minutes. Undecryptable, replayed, stale or too-frequent
@@ -402,7 +420,9 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
 - Neither CLI accepts audio, so speech is transcribed locally with
   **whisper.cpp** (`whisper-rs`). Audio never leaves the machine.
 - Model is downloaded on first use with the `curl` that ships with Windows,
-  into `<config>/models/`. Default `base.en` (148 MB).
+  into `<config>/models/`, from a fixed Hugging Face commit, and its
+  SHA-256 is checked (`stt::SHA256`) before it is used. Default `base.en`
+  (148 MB). A new model needs its hash from that commit's LFS pointer.
 - Silence must not reach Whisper (it invents words). Use
   `audio::has_speech` for push-to-talk and `Segmenter` for live mode, and
   strip bracketed tags with `stt::clean`.
@@ -483,7 +503,8 @@ edge, a soft screen-edge glow while listening.
 - **Latest answer only.** A new question replaces what is on screen (the AI
   still has the earlier turns). A live check-in keeps the last answer until
   it has something to say. Finished answers go to the history
-  (`remember()`, `localStorage` key `agent-desk.history`, last 40), shown
+  (`remember()`, `localStorage` key `agent-desk.history`, last 40; not a
+  turn that read files, a folder or the clipboard), shown
   inside the notch from the clock button or Ctrl + H, like Settings.
 - **Tucks away.** After Done the notch waits long enough to read the answer
   (`readingMs`: 250 ms a word, 10 s to 40 s), then shrinks back and hides.

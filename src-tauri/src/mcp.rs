@@ -272,9 +272,28 @@ fn respond(mut stream: &TcpStream, status: &str, body: Option<&str>) {
     let _ = stream.flush();
 }
 
+/// A reader that gives up once a whole request has taken too long, so a
+/// process trickling bytes cannot hold a connection slot for ever.
+struct Deadline<R> {
+    inner: R,
+    until: std::time::Instant,
+}
+
+impl<R: Read> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::time::Instant::now() > self.until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.inner.read(buf)
+    }
+}
+
 fn serve(stream: TcpStream, token: &str, tools: &Value, handler: &Handler) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut reader = BufReader::new(&stream);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut reader = BufReader::new(Deadline {
+        inner: &stream,
+        until: std::time::Instant::now() + Duration::from_secs(20),
+    });
     let Some(mut req) = read_head(&mut reader) else {
         return respond(&stream, "400 Bad Request", None);
     };

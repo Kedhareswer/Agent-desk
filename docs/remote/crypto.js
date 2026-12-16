@@ -66,6 +66,26 @@ export async function open(raw, additional, sealed) {
 
 export const text = (bytes) => dec.decode(bytes);
 
+/* Pairing key exchange: must match remote.rs (`box_key`, `PAIR_INFO`, `BOX_AAD`). */
+export const PAIR_INFO = "agent-desk/1/pair-ecdh";
+export const BOX_AAD = "agent-desk/1/pair/key";
+
+/** A one-time P-256 key pair; `pub` is the 65-byte uncompressed point. */
+export async function pairKeys() {
+  const pair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const pub = new Uint8Array(await subtle.exportKey("raw", pair.publicKey));
+  return { priv: pair.privateKey, pub };
+}
+
+/** HKDF-SHA256(ECDH(priv, peer), salt = the QR code's secret): 32 bytes. */
+export async function boxKey(priv, peerPub, secret) {
+  const peer = await subtle.importKey("raw", peerPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = await subtle.deriveBits({ name: "ECDH", public: peer }, priv, 256);
+  const base = await subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+  const bits = await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: secret, info: enc.encode(PAIR_INFO) }, base, 256);
+  return new Uint8Array(bits);
+}
+
 /** Parts of at most CHUNK characters, as published on the relay. */
 export function split(device, sealed) {
   const all = b64(sealed);
@@ -94,7 +114,8 @@ export class Joiner {
       this.open.set(key, entry);
     }
     if (entry.slots.length !== part.c) return null;
-    entry.slots[part.i] = part.x;
+    // First arrival wins: a copy posted later cannot spoil a message.
+    if (entry.slots[part.i] === null) entry.slots[part.i] = part.x;
     if (entry.slots.every((s) => s !== null)) {
       this.open.delete(key);
       return { d: part.d, bytes: unb64(entry.slots.join("")) };

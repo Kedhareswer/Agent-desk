@@ -129,7 +129,23 @@ pub fn is_local_upload_label(label: &str) -> bool {
 /// Labels on a button or link that mean "this sends, deletes, buys or
 /// otherwise commits something". Clicking one waits for the user's OK.
 pub fn is_consequential_label(label: &str) -> bool {
-    const WORDS: [&str; 51] = [
+    const WORDS: &[&str] = &[
+        "sell",
+        "withdraw",
+        "book",
+        "reserve",
+        "reset",
+        "finish",
+        "repost",
+        "retweet",
+        "tweet",
+        "invite",
+        "register",
+        "enroll",
+        "cancel order",
+        "cancel subscription",
+        "cancel booking",
+        "end call",
         "upload",
         "allow",
         "authorize",
@@ -401,6 +417,31 @@ mod imp {
             let e = uia.ElementFromPoint(POINT { x, y }).ok()?;
             let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
             let kind = super::kind_name(e.CurrentControlType().ok()?.0).unwrap_or("area");
+            // `press_at` may press a parent (an icon inside a Send button),
+            // so a parent that sends, deletes or buys names the click.
+            if !super::is_consequential_label(&name) {
+                if let Ok(walker) = uia.ControlViewWalker() {
+                    let mut cur = e.clone();
+                    for _ in 0..2 {
+                        let Ok(parent) = walker.GetParentElement(&cur) else {
+                            break;
+                        };
+                        let pname = parent
+                            .CurrentName()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default();
+                        if super::is_consequential_label(&pname) {
+                            let pkind = parent
+                                .CurrentControlType()
+                                .ok()
+                                .and_then(|t| super::kind_name(t.0))
+                                .unwrap_or("area");
+                            return Some((pname, pkind));
+                        }
+                        cur = parent;
+                    }
+                }
+            }
             Some((name, kind))
         }
     }

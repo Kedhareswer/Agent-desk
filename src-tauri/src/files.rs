@@ -56,6 +56,12 @@ pub fn is_off_limits(path: &Path) -> bool {
         "credentials",
         ".codex",
         ".claude",
+        ".cargo",
+        ".kaggle",
+        ".ngrok2",
+        ".terraform.d",
+        ".m2",
+        ".gradle",
     ];
     if parts.iter().any(|p| dirs.contains(p)) {
         return true;
@@ -84,7 +90,29 @@ pub fn is_off_limits(path: &Path) -> bool {
         ".keystore",
         ".ovpn",
     ];
+    // A settings-type file whose name says what it holds: credentials.toml,
+    // .credentials.json, secrets.toml, token.json, client_secret_….json,
+    // .vault-token. Documents ("Secretary notes.docx") are not caught.
+    let telling = ["credential", "secret", "token", "password", "passwd"];
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let settings_type = !name.contains('.')
+        || name.starts_with('.')
+        || [
+            "json",
+            "toml",
+            "yml",
+            "yaml",
+            "xml",
+            "ini",
+            "cfg",
+            "conf",
+            "txt",
+            "properties",
+        ]
+        .contains(&ext);
     secret_names.contains(&name)
+        || (settings_type && telling.iter().any(|t| name.contains(t)))
+        || name == ".claude.json"
         || name.starts_with(".env.")
         || secret_ext.iter().any(|e| name.ends_with(e))
         || lower.starts_with("c:\\windows")
@@ -92,11 +120,12 @@ pub fn is_off_limits(path: &Path) -> bool {
 
 /// File types that only show content: documents, pictures, sound and
 /// video. Opening one of these runs nothing.
-const SAFE_TO_OPEN: [&str; 40] = [
+/// Old Office types (.doc, .xls, .ppt) can carry macros and .rtf can embed
+/// objects, so those ask.
+const SAFE_TO_OPEN: [&str; 36] = [
     "txt", "md", "markdown", "csv", "tsv", "json", "log", "xml", "yaml", "yml", "pdf", "docx",
-    "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "rtf", "png", "jpg", "jpeg", "gif",
-    "bmp", "webp", "tif", "tiff", "heic", "svg", "mp3", "wav", "m4a", "flac", "mp4", "mov", "mkv",
-    "avi", "webm",
+    "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
+    "heic", "svg", "mp3", "wav", "m4a", "flac", "mp4", "mov", "mkv", "avi", "webm",
 ];
 
 /// Whether opening this needs the user's OK. Folders and the plain
@@ -351,6 +380,16 @@ mod tests {
             r"C:\Users\sam\Passwords.kdbx",
             r"C:\Windows\System32\config\SAM",
             r"C:\Users\sam\.aws\credentials",
+            r"C:\Users\sam\.cargo\credentials.toml",
+            r"C:\Users\sam\.claude.json",
+            r"C:\Users\sam\other-claude\.credentials.json",
+            r"C:\Users\sam\.kaggle\kaggle.json",
+            r"C:\Users\sam\.ngrok2\ngrok.yml",
+            r"C:\Users\sam\.m2\settings.xml",
+            r"C:\Users\sam\app\.streamlit\secrets.toml",
+            r"C:\Users\sam\Downloads\client_secret_123.json",
+            r"C:\Users\sam\.vault-token",
+            r"C:\Users\sam\Desktop\passwords.txt",
         ] {
             assert!(is_off_limits(Path::new(bad)), "{bad}");
         }
@@ -358,6 +397,8 @@ mod tests {
             r"C:\Users\sam\Documents\falcon-update.docx",
             r"D:\Work\notes.txt",
             r"C:\Users\sam\Desktop\env-notes.md",
+            r"C:\Users\sam\Documents\Secretary notes.docx",
+            r"C:\Users\sam\Documents\token-economy.pdf",
         ] {
             assert!(!is_off_limits(Path::new(ok)), "{ok}");
         }
@@ -384,6 +425,10 @@ mod tests {
             "work.rdp",
             "macro.docm",
             "macro.xlsm",
+            "old.doc",
+            "old.xls",
+            "old.ppt",
+            "letter.rtf",
             "disk.iso",
             "disk.vhd",
             "disk.vhdx",

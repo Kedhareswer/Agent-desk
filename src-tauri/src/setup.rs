@@ -133,7 +133,9 @@ pub fn sign_in_command(provider: &str, account_dir: &str) -> String {
     if account_dir.trim().is_empty() {
         cmd.to_string()
     } else {
-        format!("$env:{var} = \"{}\"; {cmd}", account_dir.trim())
+        // Single quotes: PowerShell expands nothing inside them.
+        let dir = account_dir.trim().replace('\'', "''");
+        format!("$env:{var} = '{dir}'; {cmd}")
     }
 }
 
@@ -341,11 +343,16 @@ mod tests {
         assert_eq!(sign_in_command("codex", " "), "codex login");
         assert_eq!(
             sign_in_command("claude", r"D:\claude-work"),
-            r#"$env:CLAUDE_CONFIG_DIR = "D:\claude-work"; claude auth login"#
+            r#"$env:CLAUDE_CONFIG_DIR = 'D:\claude-work'; claude auth login"#
         );
         assert_eq!(
             sign_in_command("codex", r"D:\codex-work"),
-            r#"$env:CODEX_HOME = "D:\codex-work"; codex login"#
+            r#"$env:CODEX_HOME = 'D:\codex-work'; codex login"#
+        );
+        // Nothing in the folder name runs when the line is pasted.
+        assert_eq!(
+            sign_in_command("claude", r"D:\$(calc)\it's"),
+            r#"$env:CLAUDE_CONFIG_DIR = 'D:\$(calc)\it''s'; claude auth login"#
         );
     }
 

@@ -11,6 +11,10 @@
 //!   PBKDF2-SHA256(password, secret). Its first message must then be allowed
 //!   in the notch, by someone at this computer. The code expires after
 //!   [`PAIR_SECONDS`].
+//! * The hello carries a one-time P-256 key; on Allow the computer makes
+//!   its own and sends the phone's key sealed under HKDF(ECDH, secret).
+//!   So someone who later learns the password and finds the pairing
+//!   messages cached on the relay still cannot recover the phone's key.
 //! * The computer then gives that phone its own random 256-bit key. Every
 //!   message after that is AES-256-GCM under it, bound to the phone's id
 //!   and direction, with a counter that must always increase (no replays)
@@ -26,7 +30,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use ring::{
-    aead, pbkdf2,
+    aead, agreement, pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
@@ -192,7 +196,10 @@ impl Joiner {
         if slots.len() != part.c {
             return None;
         }
-        slots[part.i] = Some(part.x);
+        // First arrival wins: a copy posted later cannot spoil a message.
+        if slots[part.i].is_none() {
+            slots[part.i] = Some(part.x);
+        }
         if slots.iter().all(Option::is_some) {
             let text: String = slots.iter().flatten().map(String::as_str).collect();
             self.open.remove(&key);
@@ -350,9 +357,31 @@ pub fn unprotect(text: &str) -> Option<[u8; 32]> {
 /// A pairing code on screen.
 pub struct Pairing {
     pub key: [u8; 32],
+    /// The QR code's secret: also the HKDF salt for the key exchange.
+    pub secret: [u8; 32],
     pub until: u64,
     /// The phone that answered, waiting for the user's OK at the computer.
     pub asking: Option<String>,
+    /// That phone's one-time P-256 public key (65 bytes, uncompressed).
+    pub phone_pub: Option<Vec<u8>>,
+}
+
+/// HKDF label for the key that seals the phone's own key at pairing.
+pub const PAIR_INFO: &str = "agent-desk/1/pair-ecdh";
+/// Additional data of that inner box.
+pub const BOX_AAD: &str = "agent-desk/1/pair/key";
+
+/// The inner pairing key: HKDF-SHA256 of the ECDH shared secret, salted
+/// with the QR code's secret. Only the two ends of the exchange have it;
+/// the pairing password alone (or a cached hello) does not give it.
+pub fn box_key(shared: &[u8], secret: &[u8]) -> [u8; 32] {
+    use ring::hkdf;
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, secret).extract(shared);
+    let mut out = [0u8; 32];
+    prk.expand(&[PAIR_INFO.as_bytes()], hkdf::HKDF_SHA256)
+        .and_then(|okm| okm.fill(&mut out))
+        .expect("32 bytes is HKDF-SHA256's output size");
+    out
 }
 
 /// What an incoming message asks the app to do.
@@ -408,8 +437,10 @@ impl Core {
         let secret = random::<32>()?;
         self.pairing = Some(Pairing {
             key: derive(password, &secret),
+            secret,
             until: now_secs() + PAIR_SECONDS,
             asking: None,
+            phone_pub: None,
         });
         let info = json!({
             "v": 1,
@@ -437,6 +468,16 @@ impl Core {
             return None;
         }
         let part: Part = serde_json::from_str(body).ok()?;
+        // Only parts from a linked phone, or a pairing that is open, are
+        // kept, so strangers on the topic cannot fill the joiner.
+        let known = if part.d == "pair" {
+            self.pairing_live().is_some()
+        } else {
+            self.link.devices.iter().any(|d| d.id == part.d)
+        };
+        if !known {
+            return None;
+        }
         let (device, sealed) = self.joiner.add(part, now)?;
         if device == "pair" {
             let pairing = self.pairing_live()?;
@@ -448,8 +489,16 @@ impl Core {
             if msg.get("t").and_then(Value::as_str) != Some("hello") || !fresh(&msg) {
                 return None;
             }
+            // A hello without a one-time key (an older page) is refused:
+            // the phone's key is only ever sent through the exchange.
+            let phone_pub = B64.decode(msg.get("pub").and_then(Value::as_str)?).ok()?;
+            if phone_pub.len() != 65 || phone_pub[0] != 4 {
+                return None;
+            }
             let name = clean_name(msg.get("name").and_then(Value::as_str).unwrap_or(""));
-            self.pairing.as_mut()?.asking = Some(name.clone());
+            let pairing = self.pairing.as_mut()?;
+            pairing.asking = Some(name.clone());
+            pairing.phone_pub = Some(phone_pub);
             return Some(Effect::PairRequest { name });
         }
         let index = self.link.devices.iter().position(|d| d.id == device)?;
@@ -498,6 +547,21 @@ impl Core {
             .filter(|p| now_secs() < p.until)
             .ok_or("The pairing code expired. Start again.")?;
         let name = pairing.asking.clone().ok_or("No phone is waiting.")?;
+        let phone_pub = pairing.phone_pub.clone().ok_or("No phone is waiting.")?;
+        // A fresh key exchange: the phone's key goes inside a box only the
+        // phone can open, so the pairing password protects nothing lasting.
+        let rng = SystemRandom::new();
+        let mine = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
+            .map_err(|_| "Could not make a pairing key.")?;
+        let my_pub = mine
+            .compute_public_key()
+            .map_err(|_| "Could not make a pairing key.")?;
+        let inner_key = agreement::agree_ephemeral(
+            mine,
+            &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &phone_pub),
+            |shared| box_key(shared, &pairing.secret),
+        )
+        .map_err(|_| "The phone's pairing key was not valid. Start again.")?;
         let key = random::<32>()?;
         let id = hex(&random::<8>()?);
         self.link.devices.push(Device {
@@ -508,7 +572,14 @@ impl Core {
             last_up: 0,
             last_down: 0,
         });
-        let welcome = json!({"t": "welcome", "id": id, "key": B64.encode(key), "ts": now_secs()});
+        let inner = json!({"id": id, "key": B64.encode(key)});
+        let sealed_box = seal(&inner_key, BOX_AAD, inner.to_string().as_bytes(), random()?);
+        let welcome = json!({
+            "t": "welcome",
+            "pub": B64.encode(my_pub.as_ref()),
+            "box": B64.encode(sealed_box),
+            "ts": now_secs(),
+        });
         let sealed = seal(
             &pairing.key,
             &aad("pair", false),
@@ -629,7 +700,19 @@ fn curl() -> std::process::Command {
 pub fn publish(relay: &str, topic: &str, body: &str) -> Result<(), String> {
     use std::io::Write;
     let mut child = curl()
-        .args(["-sS", "-f", "-m", "20", "-X", "POST", "--data-binary", "@-"])
+        .args([
+            "-sS",
+            "-f",
+            "-g",
+            "--proto",
+            "=https,http",
+            "-m",
+            "20",
+            "-X",
+            "POST",
+            "--data-binary",
+            "@-",
+        ])
         .arg(format!("{relay}/{topic}"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -660,7 +743,16 @@ pub fn listen(
 ) -> Result<(), String> {
     use std::io::BufRead;
     let mut child = curl()
-        .args(["-sS", "-N", "--no-buffer", "--connect-timeout", "15"])
+        .args([
+            "-sS",
+            "-N",
+            "-g",
+            "--proto",
+            "=https,http",
+            "--no-buffer",
+            "--connect-timeout",
+            "15",
+        ])
         .arg(format!("{relay}/{topic}/json?since={since}"))
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -766,7 +858,12 @@ mod tests {
         let info: Value = serde_json::from_slice(&B64.decode(fragment).unwrap()).unwrap();
         let secret = B64.decode(info["s"].as_str().unwrap()).unwrap();
         let pair_key = derive(password_on_phone, &secret);
-        let hello = json!({"t": "hello", "name": "Pixel\u{7}", "ts": now_secs()});
+        let rng = SystemRandom::new();
+        let phone_priv =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let phone_pub = phone_priv.compute_public_key().unwrap();
+        let hello = json!({"t": "hello", "name": "Pixel\u{7}", "ts": now_secs(),
+            "pub": B64.encode(phone_pub.as_ref())});
         let sealed = seal(
             &pair_key,
             &aad("pair", true),
@@ -790,9 +887,21 @@ mod tests {
             .iter()
             .find_map(|p| j.add(serde_json::from_str(p).unwrap(), Instant::now()))
             .unwrap();
-        let welcome: Value =
+        let outer: Value =
             serde_json::from_slice(&open(&pair_key, &aad("pair", false), &sealed).unwrap())
                 .unwrap();
+        // The password's key alone does not reveal the phone's key.
+        assert!(outer.get("key").is_none() && outer.get("id").is_none());
+        let computer_pub = B64.decode(outer["pub"].as_str().unwrap()).unwrap();
+        let inner_key = agreement::agree_ephemeral(
+            phone_priv,
+            &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &computer_pub),
+            |shared| box_key(shared, &secret),
+        )
+        .unwrap();
+        let sealed_box = B64.decode(outer["box"].as_str().unwrap()).unwrap();
+        let welcome: Value =
+            serde_json::from_slice(&open(&inner_key, BOX_AAD, &sealed_box).unwrap()).unwrap();
         Some(Phone {
             key: B64
                 .decode(welcome["key"].as_str().unwrap())
@@ -1032,6 +1141,52 @@ mod tests {
     }
 
     /// A real pairing link fits a QR code. Set AGENT_DESK_QR_OUT to keep it.
+    #[test]
+    fn strangers_cannot_spoil_or_flood_the_relay() {
+        let mut core = Core::default();
+        // No pairing open and no phone linked: parts are not even kept.
+        let junk = json!({"v":1,"d":"pair","m":"aa","i":0,"c":2,"x":"AAAA"}).to_string();
+        assert!(core.incoming(&event(&junk), Instant::now()).is_none());
+        assert!(core.joiner.open.is_empty());
+        let other = json!({"v":1,"d":"abcd","m":"aa","i":0,"c":2,"x":"AAAA"}).to_string();
+        assert!(core.incoming(&event(&other), Instant::now()).is_none());
+        assert!(core.joiner.open.is_empty());
+        // A later copy of a part cannot replace the first one.
+        let mut j = Joiner::default();
+        let part = |x: &str, i: usize| Part {
+            v: 1,
+            d: "p".into(),
+            m: "m".into(),
+            i,
+            c: 2,
+            x: x.into(),
+        };
+        assert!(j.add(part("QUJD", 0), Instant::now()).is_none());
+        assert!(j.add(part("WFla", 0), Instant::now()).is_none());
+        let (_, bytes) = j.add(part("REVG", 1), Instant::now()).unwrap();
+        assert_eq!(bytes, b"ABCDEF");
+    }
+
+    #[test]
+    fn a_hello_without_a_one_time_key_is_refused() {
+        let mut core = Core::default();
+        let fragment = core.pair_start("hunter2-long", DEFAULT_RELAY).unwrap();
+        let info: Value = serde_json::from_slice(&B64.decode(fragment).unwrap()).unwrap();
+        let secret = B64.decode(info["s"].as_str().unwrap()).unwrap();
+        let key = derive("hunter2-long", &secret);
+        let hello = json!({"t": "hello", "name": "Old page", "ts": now_secs()});
+        let sealed = seal(
+            &key,
+            &aad("pair", true),
+            hello.to_string().as_bytes(),
+            random().unwrap(),
+        );
+        for p in split("pair", &sealed).unwrap() {
+            assert!(core.incoming(&event(&p), Instant::now()).is_none());
+        }
+        assert!(core.pair_accept().is_err(), "nothing to allow");
+    }
+
     #[test]
     fn pairing_code_renders() {
         let mut core = Core::default();

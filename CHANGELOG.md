@@ -10,6 +10,8 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Added
 
 - **Esc twice stops it, from anywhere.** While Agent Desk is working in
@@ -17,6 +19,45 @@ the release workflow uses that section as the GitHub Release notes.
   Esc now stop it. The presses still reach the app in front.
 - **"Show me where" outlines the control** as well as pointing at it.
 - An introduction video at the top of the README, cut from real recordings.
+
+### Security
+
+A full review of the app, the phone link and the release pipeline. Fixed:
+
+- **Pairing a phone is now safe even if the pairing password leaks later.**
+  The phone's key is sent inside a one-time key exchange (ECDH P-256), so
+  someone who saved the pairing messages from the relay and later guessed
+  the password still cannot get it. Phones must be paired again with the
+  new phone page.
+- **After it reads your files or clipboard, typing and filling ask first**,
+  so the data cannot be sent off through a form any more than through a
+  link.
+- **Filling a box with a new line asks** (a one-line web box, a dialog or
+  a console takes it as Enter), and so does opening a console or system
+  tool (Terminal, Command Prompt, PowerShell, Registry Editor, WSL…).
+- **A click asks when the button around the spot sends, deletes or buys**,
+  not only when the spot itself is named that way; more such words (Sell,
+  Withdraw, Book, Reserve, Reset, Repost…) ask too.
+- Links with a user name before the site (`https://bank.com@evil.example`)
+  are refused.
+- More secret files are off limits: `.cargo`, `.kaggle`, `.ngrok2`, `.m2`,
+  `.gradle`, `.terraform.d`, `.claude.json`, and settings files whose name
+  says credential, secret, token or password.
+- Old Office files (`.doc`, `.xls`, `.ppt`) and `.rtf` ask before opening:
+  they can carry macros.
+- The speech model is downloaded from a fixed version and checked against
+  its SHA-256 before use.
+- Copying and filling can no longer be "Always allowed".
+- A held or doubled Enter no longer approves a step the moment it appears.
+- Answers from conversations that read your files or clipboard are not kept
+  in the history.
+- The notch page has only the permissions it uses.
+- The crash log records only where a crash happened, never text.
+- The sign-in line on the setup screen quotes the account folder safely.
+- Smaller things: strangers on the relay cannot spoil phone messages, the
+  local tool server gives up on requests that trickle in, scheduled tasks
+  are marked before their first step can arrive, and every GitHub Action
+  in the build is pinned to an exact commit.
 
 ### Fixed
 
@@ -278,7 +319,8 @@ the release workflow uses that section as the GitHub Release notes.
 - Weekly dependency security audit and Dependabot updates.
 
 
-[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.2.0
 [0.1.7]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.7
 [0.1.6]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.5

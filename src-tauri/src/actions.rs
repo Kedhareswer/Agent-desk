@@ -606,6 +606,11 @@ pub fn check_url(raw: &str) -> Result<String, String> {
     if host.is_empty() || host.starts_with('-') {
         return Err("That link has no website in it.".into());
     }
+    // "https://bank.com@evil.example" goes to evil.example: refuse names
+    // and passwords before the host, which only disguise where it goes.
+    if host.contains('@') || host.contains('\\') {
+        return Err("Links with a user name or password in them are not opened.".into());
+    }
     Ok(url)
 }
 
@@ -1080,12 +1085,32 @@ impl Action {
             | Action::Drag { .. }
             | Action::PressKeys { .. }
             | Action::TypeText { .. }
+            | Action::Fill { .. }
+            | Action::CopyToClipboard { .. }
+            | Action::OpenApp { .. }
             | Action::RunCommand { .. } => false,
             Action::OpenPath { path } => {
                 !crate::files::needs_ok_to_open(std::path::Path::new(path))
             }
             _ => true,
         }
+    }
+
+    /// Reads the user's own files, folders or clipboard (not the screen).
+    pub fn reads_local_data(&self) -> bool {
+        matches!(
+            self,
+            Action::ReadFile { .. } | Action::ReadClipboard | Action::ListFolder { .. }
+        )
+    }
+
+    /// Puts text somewhere it could be sent from: once the user's files or
+    /// clipboard were read, these always ask (data could leave in a form).
+    pub fn writes_text(&self) -> bool {
+        matches!(
+            self,
+            Action::Fill { .. } | Action::TypeText { .. } | Action::CopyToClipboard { .. }
+        )
     }
 
     /// The full rule: the action's own risk, plus the conversation it is
@@ -1108,8 +1133,9 @@ impl Action {
                 Action::AttachFile { .. } => true,
                 // A copied line break would be pasted as Enter.
                 Action::CopyToClipboard { text } => text.contains('\n'),
-                Action::OpenApp { .. }
-                | Action::FocusWindow { .. }
+                // A console or system tool turns typing into commands.
+                Action::OpenApp { name } => is_powerful_app(name),
+                Action::FocusWindow { .. }
                 | Action::LookAtScreen
                 | Action::Wait { .. }
                 | Action::ListProfiles { .. }
@@ -1127,8 +1153,9 @@ impl Action {
                 }
                 // A drag can move, drop or delete whatever it picks up.
                 Action::Drag { .. } => true,
-                // New lines are typed as Shift+Enter: filling never sends.
-                Action::Fill { .. } => false,
+                // New lines are typed as Shift+Enter, but a one-line web
+                // box, a dialog or a console takes that as Enter: ask.
+                Action::Fill { text, .. } => text.contains('\n'),
                 Action::OpenPath { path } => {
                     crate::files::needs_ok_to_open(std::path::Path::new(path))
                 }
@@ -1345,6 +1372,46 @@ pub fn best_shortcut(name: &str, items: &[(String, PathBuf)]) -> Option<PathBuf>
         .into_iter()
         .min_by_key(|(stem, _)| stem.len())
         .map(|(_, path)| path.clone())
+}
+
+/// Consoles and system tools: whatever is typed into them runs or changes
+/// the system, so opening one asks.
+pub fn is_powerful_app(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    let n = n.trim_end_matches(".exe");
+    const WORDS: &[&str] = &[
+        "terminal",
+        "cmd",
+        "command prompt",
+        "powershell",
+        "pwsh",
+        "wt",
+        "regedit",
+        "registry",
+        "bash",
+        "wsl",
+        "ubuntu",
+        "debian",
+        "kali",
+        "git bash",
+        "mmc",
+        "group policy",
+        "gpedit",
+        "services",
+        "computer management",
+        "control panel",
+        "windows tools",
+        "administrative tools",
+        "task scheduler",
+        "event viewer",
+        "device manager",
+        "disk management",
+        "diskmgmt",
+        "run",
+    ];
+    WORDS
+        .iter()
+        .any(|w| n == *w || n.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w))
 }
 
 /// Common Windows apps that have no Start-menu shortcut of their own.
@@ -1778,10 +1845,10 @@ mod tests {
         .unwrap();
         assert!(!fill.needs_confirmation(false));
         assert!(
-            !act("fill", json!({ "element": 2, "text": "hi\nthere" }))
+            act("fill", json!({ "element": 2, "text": "hi\nthere" }))
                 .unwrap()
                 .needs_confirmation(false),
-            "fill types new lines as Shift+Enter, so it never sends"
+            "a one-line box or a console takes Shift+Enter as Enter, so a new line asks"
         );
         let open = act("open_path", json!({ "path": "Documents\\Reports" })).unwrap();
         assert!(!open.needs_confirmation(false));
@@ -2201,5 +2268,49 @@ mod tests {
         assert_eq!(ids, vec![1, 2]);
         assert_eq!(best_window("chrome", &wins), Some(1));
         assert_eq!(top_windows("Calculator", &wins).len(), 1);
+    }
+
+    #[test]
+    fn security_rules_from_the_audit() {
+        // A user name before the host disguises where a link goes.
+        assert!(act(
+            "open_url",
+            json!({ "url": "https://bank.com@evil.example/x" })
+        )
+        .is_err());
+        assert!(act("open_url", json!({ "url": "https://github.com/a@b" })).is_ok());
+        // Consoles and system tools ask; ordinary apps do not.
+        for name in [
+            "Terminal",
+            "cmd",
+            "PowerShell",
+            "Command Prompt",
+            "regedit.exe",
+            "wsl",
+        ] {
+            let a = act("open_app", json!({ "name": name })).unwrap();
+            assert!(a.needs_confirmation(false), "{name}");
+        }
+        for name in ["Notepad", "Spotify", "Microsoft Word"] {
+            let a = act("open_app", json!({ "name": name })).unwrap();
+            assert!(!a.needs_confirmation(false), "{name}");
+        }
+        // A copy or fill can never be always-allowed (a new line is Enter).
+        let copy = act("copy_to_clipboard", json!({ "text": "a\nb" })).unwrap();
+        assert!(copy.needs_confirmation(false) && !copy.can_always_allow());
+        // Reading files marks the conversation; writing text is what then asks.
+        assert!(act("read_file", json!({ "path": "Documents\\a.txt" }))
+            .unwrap()
+            .reads_local_data());
+        assert!(!act("look_at_screen", json!({})).unwrap().reads_local_data());
+        assert!(act("type_text", json!({ "text": "hi" }))
+            .unwrap()
+            .writes_text());
+        assert!(act("fill", json!({ "element": 1, "text": "hi" }))
+            .unwrap()
+            .writes_text());
+        assert!(!act("scroll", json!({ "direction": "down" }))
+            .unwrap()
+            .writes_text());
     }
 }

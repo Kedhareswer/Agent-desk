@@ -22,7 +22,56 @@ pub const MODELS: &[(&str, &str, u64)] = &[
     ("base", "ggml-base.bin", 147_951_465),
     ("small", "ggml-small.bin", 487_601_967),
 ];
-const BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+/// A fixed commit, not `main`, so the files cannot change under us; each
+/// download is also checked against its SHA-256 below before it is used.
+const BASE_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1";
+
+/// SHA-256 of each model file at that commit (from its Git LFS pointer).
+const SHA256: &[(&str, &str)] = &[
+    (
+        "ggml-tiny.en.bin",
+        "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+    ),
+    (
+        "ggml-base.en.bin",
+        "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+    ),
+    (
+        "ggml-small.en.bin",
+        "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
+    ),
+    (
+        "ggml-base.bin",
+        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    ),
+    (
+        "ggml-small.bin",
+        "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    ),
+];
+
+/// Hex SHA-256 of a file, read in pieces.
+fn file_sha256(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    Some(
+        ctx.finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
 
 fn lookup(name: &str) -> (&'static str, u64) {
     MODELS
@@ -84,6 +133,11 @@ pub fn ensure_model(dir: &Path, name: &str, progress: &dyn Fn(u8)) -> Result<Pat
     let got = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
     if !status.success() || got != size {
         return Err("The speech model could not be downloaded. Check your internet connection and try again.".into());
+    }
+    let want = SHA256.iter().find(|s| s.0 == file).map(|s| s.1);
+    if want.is_none() || file_sha256(&partial).as_deref() != want {
+        let _ = std::fs::remove_file(&partial);
+        return Err("The downloaded speech model did not match the expected file, so it was not used. Try again.".into());
     }
     std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
     progress(100);

@@ -159,6 +159,9 @@ struct App {
     /// The user's files or clipboard were read in this conversation, so
     /// links ask first (they could carry the data off).
     private_data: AtomicBool,
+    /// Files, folders or the clipboard (not just the screen) were read in
+    /// this conversation, so typing and filling ask too.
+    local_data: AtomicBool,
     /// The turn a schedule started; every step in it asks first.
     scheduled_turn: AtomicU64,
     /// Where typing and key presses go; 0 means "the window in front".
@@ -1997,6 +2000,7 @@ fn main() {
                 send_notice: Mutex::new(send_notice),
                 action_ids: AtomicU64::new(0),
                 private_data: AtomicBool::new(false),
+                local_data: AtomicBool::new(false),
                 scheduled_turn: AtomicU64::new(0),
                 target: Mutex::new(0),
                 schedules: Mutex::new(schedule::load(&dir)),

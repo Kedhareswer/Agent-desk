@@ -205,7 +205,8 @@ notch on the computer shows it as **From Pixel 8**, every step waits for
 4. The notch asks *Link "Pixel 8" to this computer?* Choose **Allow**.
 
 That is two factors at the computer: the code on its screen, and the
-password. The phone then gets a key of its own, kept locked by the password,
+password. The phone then gets a key of its own, sent through a one-time key
+exchange (so even a password guessed later cannot reveal it), kept locked by the password,
 so it is asked again whenever the page opens. **Unlink** a phone in Settings
 at any time.
 

@@ -394,6 +394,10 @@ assert.equal((await calls("stop")).length, stopsBefore, "Escape on a question do
 await emit("action", { ...send, id: 3, status: "denied" });
 assert.equal(await page.getAttribute(".msg.act[data-id='3']", "data-status"), "denied");
 await emit("action", { ...send, id: 4, kind: "run_command", summary: "Run “Build site”", detail: "npm run build", status: "ask" });
+// An Enter the instant the question appears (a held or doubled key) does nothing.
+await page.keyboard.press("Enter");
+assert.notDeepEqual((await calls("answer_action")).at(-1), { id: 4, decision: "allow" }, "an instant Enter does not approve");
+await page.waitForTimeout(450);
 await page.keyboard.press("Enter");
 assert.deepEqual((await calls("answer_action")).at(-1), { id: 4, decision: "allow" });
 // "Always allow" is passed on; the app remembers it.

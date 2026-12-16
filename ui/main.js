@@ -279,6 +279,7 @@ function clearThread() {
   state.answerNode = null;
   state.step = null;
   state.steps = 0;
+  state.privateTurn = false;
   state.asking = 0;
   state.startFresh = false;
   state.tucked = false;
@@ -332,6 +333,7 @@ function beginTurn(shown, quiet = false) {
   state.choice = false;
   state.step = null;
   state.steps = 0;
+  state.privateTurn = false;
   state.question = shown;
   setPinned(false);
   stopSpeaking();
@@ -386,6 +388,8 @@ function onAction(p) {
   } else if (fresh) {
     swapStepText(node, p.summary);
   }
+  // A turn that read the user's files or clipboard is not kept in the history.
+  if (["read_file", "list_folder", "read_clipboard"].includes(p.kind)) state.privateTurn = true;
   if (fresh) {
     state.steps += 1;
     state.answerNode?.classList.remove("streaming"); // no typing cursor while a step runs
@@ -433,6 +437,7 @@ function onAction(p) {
     }
     node.appendChild(buttons);
     state.asking = p.id;
+    state.askedStepAt = performance.now();
     setPhase("confirm"); // the step itself is in the panel; the question stays on top
     if (state.choice) {
       // The notch is not focusable during voice, so take focus for this
@@ -666,7 +671,7 @@ function onAiEvent(payload) {
       state.answerNode?.classList.remove("streaming");
       if (state.answerNode && !state.segment.trim()) state.answerNode.remove(); // ended on an action
       el.stat.textContent = `${payload.text === "local" ? "On device" : modelName()} · ${((performance.now() - state.askedAt) / 1000).toFixed(1)}s`;
-      remember(state.question, state.segment || state.answer, state.steps);
+      if (!state.privateTurn) remember(state.question, state.segment || state.answer, state.steps);
     }
     settleSteps();
     if (state.sequence) offerSaveSequence();
@@ -1704,6 +1709,8 @@ document.addEventListener("keydown", (e) => {
   // A step waiting for the user's OK: Enter allows it, Escape refuses it.
   if (state.asking && !state.choice && el.settings.hidden && el.notch.dataset.view !== "input" && (e.key === "Enter" || e.key === "Escape") && !ctrl) {
     e.preventDefault();
+    // A held or doubled Enter must not approve a step the user has not read.
+    if (e.key === "Enter" && (e.repeat || performance.now() - (state.askedStepAt || 0) < 400)) return;
     return void answerAction(state.asking, e.key === "Enter" ? "allow" : "deny");
   }
   if (e.key === "Escape") {

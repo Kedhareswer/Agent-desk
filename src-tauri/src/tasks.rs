@@ -299,12 +299,17 @@ fn checked_call(
     let owner = point.map(|(x, y)| platform::root_window_at(x, y));
     let private_data = state.private_data.load(Ordering::SeqCst);
     let scheduled = state.scheduled_turn.load(Ordering::SeqCst) == turn && turn != 0;
-    let can_always = action.can_always_allow() && !scheduled && !flagged;
+    // After the user's files or clipboard were read, typing or filling
+    // anything asks too: a form could carry the data off as well as a link.
+    let local_data = state.local_data.load(Ordering::SeqCst) && action.writes_text();
+    let can_always = action.can_always_allow() && !scheduled && !flagged && !local_data;
     // Some questions can never be skipped: scheduled turns, and links once
     // private data has been read. Others can be, by "Always allow".
-    let forced = scheduled || (private_data && matches!(action, Action::OpenUrl { .. }));
+    let forced =
+        scheduled || local_data || (private_data && matches!(action, Action::OpenUrl { .. }));
     let allowed_before = can_always && s.always_allows(&action.allow_key());
-    let ask = action.must_ask(flagged, private_data, scheduled) && (forced || !allowed_before);
+    let ask = (local_data || action.must_ask(flagged, private_data, scheduled))
+        && (forced || !allowed_before);
     let hwnd = owner.or_else(|| match &action {
         Action::TypeText { .. } | Action::PressKeys { .. } | Action::AttachFile { .. } => {
             Some(*state.target.lock().unwrap())
@@ -376,6 +381,9 @@ fn checked_call(
     // From now on links ask: the user's own data is in the conversation.
     if action.takes_in_private_data() {
         state.private_data.store(true, Ordering::SeqCst);
+    }
+    if action.reads_local_data() {
+        state.local_data.store(true, Ordering::SeqCst);
     }
     let outcome = (|| {
         if !state.settings.lock().unwrap().actions_enabled
@@ -1293,6 +1301,7 @@ pub fn deny_all(state: &App) {
 /// A new conversation: nothing private has been read in it yet.
 pub fn forget_conversation(state: &App) {
     state.private_data.store(false, Ordering::SeqCst);
+    state.local_data.store(false, Ordering::SeqCst);
 }
 
 /* ---------- schedules ---------- */
@@ -1344,8 +1353,12 @@ fn run_schedule(app: &AppHandle, item: &Schedule, late_by: i64) -> Result<(), St
         item.when.describe(),
         item.prompt
     );
+    // Nobody asked for this just now: every step of it asks first. Marked
+    // before sending, because the AI's first step can arrive at once.
+    state
+        .scheduled_turn
+        .store(state.engine.current_turn() + 1, Ordering::SeqCst);
     let turn = crate::send_tracked(app, &prompt, &prompt, true, false)?;
-    // Nobody asked for this just now: every step of it asks first.
     state.scheduled_turn.store(turn, Ordering::SeqCst);
     let _ = app.emit_to(
         "main",

@@ -151,9 +151,13 @@ pub fn install(dir: &Path) {
     let _ = LOG_DIR.set(dir.to_path_buf());
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Location and message only: a panic message never carries what the
-        // user said.
-        log(&format!("panic: {info}"));
+        // Where only: some panic messages quote the string they were
+        // slicing, which can be what the user said.
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown place".into());
+        log(&format!("panic at {at}"));
         previous(info);
     }));
     #[cfg(windows)]

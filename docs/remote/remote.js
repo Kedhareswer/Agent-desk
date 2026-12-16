@@ -84,6 +84,9 @@ function listen(relay, down, handle) {
     if (ev.event !== "message" || typeof ev.message !== "string" || ev.message.length > c.CHUNK + 200) return;
     let part;
     try { part = JSON.parse(ev.message); } catch { return; }
+    // Only parts for this phone, or for a pairing in progress.
+    if (!part || (part.d !== "pair" && part.d !== state.link?.id)) return;
+    if (part.d === "pair" && !state.pairing) return;
     const whole = state.joiner.add(part);
     if (whole) handle(whole.d, whole.bytes);
   };
@@ -124,13 +127,17 @@ async function onLink(e) {
   if (password.length < 8) return message("link-msg", "The pairing password has at least 8 characters.");
   $("link-go").disabled = true;
   try {
-    const pairKey = await c.derive(password, c.unb64(info.s));
-    state.pairing = { pairKey, name, password };
+    const secret = c.unb64(info.s);
+    const pairKey = await c.derive(password, secret);
+    // A one-time key: the computer seals this phone's key to it, so the
+    // password alone never reveals it.
+    const ecdh = await c.pairKeys();
+    state.pairing = { pairKey, name, password, secret, ecdh };
     state.link = { v: 1, relay: info.r, up: info.u, down: info.d };
     listen(info.r, info.d, onPairMessage);
     // Give the listener a moment to connect so the reply is not missed.
     await new Promise((r) => setTimeout(r, 400));
-    const hello = JSON.stringify({ t: "hello", name, ts: now() });
+    const hello = JSON.stringify({ t: "hello", name, ts: now(), pub: c.b64(ecdh.pub) });
     await publish(c.split("pair", await c.seal(pairKey, c.aad("pair", true), hello)));
     message("link-msg", "Now allow it on your computer", true);
     // A wrong password gets no answer at all (the computer cannot read
@@ -160,9 +167,17 @@ async function onPairMessage(device, bytes) {
     state.pairing = null;
     return message("link-msg", "It was not allowed on the computer.");
   }
-  if (msg.t !== "welcome" || !msg.id || !msg.key) return;
+  if (msg.t !== "welcome" || typeof msg.pub !== "string" || typeof msg.box !== "string") return;
+  let inner;
+  try {
+    const boxKey = await c.boxKey(p.ecdh.priv, c.unb64(msg.pub), p.secret);
+    const opened = await c.open(boxKey, c.BOX_AAD, c.unb64(msg.box));
+    inner = opened && JSON.parse(c.text(opened));
+  } catch {}
+  if (!inner || !inner.id || !inner.key || state.pairing !== p) return;
   state.pairing = null;
-  const key = c.unb64(msg.key);
+  msg.id = inner.id;
+  const key = c.unb64(inner.key);
   const salt = c.random(16);
   const wrapKey = await c.derive(p.password, salt);
   const wrapped = await c.seal(wrapKey, "agent-desk/1/wrap", key);
