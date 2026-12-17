@@ -2,12 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod actlog;
 mod audio;
 mod backend;
 mod dock;
 mod files;
+mod handsfree;
 mod hotkey;
 mod local;
+mod loops;
 mod mcp;
 mod passthrough;
 mod phone;
@@ -123,6 +126,21 @@ struct LiveSession {
     _listeners: Vec<audio::Listener>,
 }
 
+/// Hands-free while it is running: the microphone listener, and the way
+/// into its loop (sentences, or text from the development script).
+struct HandsFree {
+    stop: Arc<AtomicBool>,
+    input: std::sync::mpsc::Sender<Spoken>,
+    _listener: Option<audio::Listener>,
+}
+
+enum Spoken {
+    Audio(Vec<f32>),
+    /// Already words (development builds only).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    Text(String),
+}
+
 /// The screen the overlay is on: its usable area, full bounds and scale.
 #[derive(Clone, Copy)]
 struct Screen {
@@ -162,6 +180,8 @@ struct App {
     /// Files, folders or the clipboard (not just the screen) were read in
     /// this conversation, so typing and filling ask too.
     local_data: AtomicBool,
+    /// Steps of the current request, to notice the AI going in circles.
+    loop_guard: Mutex<loops::Guard>,
     /// The turn a schedule started; every step in it asks first.
     scheduled_turn: AtomicU64,
     /// Where typing and key presses go; 0 means "the window in front".
@@ -203,6 +223,8 @@ struct App {
     capture_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     live: Mutex<Option<LiveSession>>,
     live_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    hands_free: Mutex<Option<HandsFree>>,
+    hands_free_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     updates: update::Updates,
     update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
@@ -241,6 +263,10 @@ struct Heard {
 
 fn is_live(app: &AppHandle) -> bool {
     app.state::<App>().live.lock().unwrap().is_some()
+}
+
+fn is_hands_free(app: &AppHandle) -> bool {
+    app.state::<App>().hands_free.lock().unwrap().is_some()
 }
 
 fn overlay(app: &AppHandle) -> Option<WebviewWindow> {
@@ -575,7 +601,8 @@ fn send_question(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64
             state.snapshot.lock().unwrap().shot = None;
             return tasks::run_quick(app, quick, false);
         }
-        if let Some(plan) = local::parse(prompt) {
+        // Never for an app that must ask first: this path cannot ask.
+        if let Some(plan) = local::parse(prompt).filter(|p| local::may_run_here(p)) {
             state.snapshot.lock().unwrap().shot = None;
             return local::run(app, plan, started.elapsed());
         }
@@ -832,6 +859,11 @@ fn prepare_speech(app: &AppHandle, announce: bool) -> Result<(), String> {
 /// The wake keys went down: start recording straight away.
 fn talk_start(app: &AppHandle) {
     let state = app.state::<App>();
+    // Hands-free already hears everything; a second recording would send
+    // the same words twice.
+    if is_hands_free(app) {
+        return;
+    }
     let id = {
         let mut slot = state.talk.lock().unwrap();
         if slot.is_some() {
@@ -999,6 +1031,7 @@ fn live_stop(app: &AppHandle) {
 /// computer's own audio), transcribe each thing that is said, and pass it
 /// to the AI together with an occasional screenshot.
 fn live_start(app: &AppHandle) {
+    hands_free_stop(app);
     let state = app.state::<App>();
     let system_audio = state.settings.lock().unwrap().live_system_audio;
     let info = capture_context(app);
@@ -1117,6 +1150,161 @@ fn live_start(app: &AppHandle) {
     });
 }
 
+/* ---------- hands-free ("talk, it acts") ---------- */
+
+fn set_hands_free_item(app: &AppHandle, on: bool) {
+    if let Some(item) = app.state::<App>().hands_free_item.lock().unwrap().as_ref() {
+        let _ = item.set_checked(on);
+    }
+}
+
+fn hands_free_toggle(app: &AppHandle) {
+    if is_hands_free(app) {
+        hands_free_stop(app);
+    } else {
+        hands_free_start(app);
+    }
+}
+
+fn hands_free_stop(app: &AppHandle) {
+    let session = app.state::<App>().hands_free.lock().unwrap().take();
+    if let Some(session) = session {
+        session.stop.store(true, Ordering::SeqCst);
+        set_hands_free_item(app, false);
+        let _ = app.emit_to("main", "hands-free", false);
+    }
+}
+
+/// Listen to the microphone only, and treat each sentence as a request
+/// (`handsfree.rs`). Never the computer's audio: other voices must not be
+/// able to drive the desktop. Actions, confirmations and every other rule
+/// are those of push to talk, because each sentence goes the same way.
+fn hands_free_start(app: &AppHandle) {
+    live_stop(app);
+    let state = app.state::<App>();
+    let info = capture_context(app);
+    let (input, spoken) = std::sync::mpsc::channel::<Spoken>();
+    let tx = input.clone();
+    let segmenter = Mutex::new(audio::Segmenter::default());
+    let listener = match audio::Listener::start(audio::Source::Microphone, move |chunk| {
+        if let Ok(mut seg) = segmenter.lock() {
+            for utterance in seg.push(chunk) {
+                let _ = tx.send(Spoken::Audio(utterance));
+            }
+        }
+    }) {
+        Ok(l) => Some(l),
+        // Development builds can still be driven by the script without a
+        // microphone.
+        Err(e) if cfg!(debug_assertions) && std::env::var("AGENT_DESK_SCRIPT").is_ok() => {
+            dev_log(&format!("no microphone: {e}"));
+            None
+        }
+        Err(e) => {
+            show_overlay(app, false, info);
+            phase(app, "error", e);
+            return;
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    *state.hands_free.lock().unwrap() = Some(HandsFree {
+        stop: stop.clone(),
+        input,
+        _listener: listener,
+    });
+    set_hands_free_item(app, true);
+    show_overlay(app, false, info);
+    let _ = app.emit_to("main", "hands-free", true);
+    // The AI is started now, so the first answer is as quick as usual.
+    prewarm(app);
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<App>();
+        if let Err(e) = prepare_speech(&app, true) {
+            phase(&app, "error", e);
+            hands_free_stop(&app);
+            return;
+        }
+        let _ = app.emit_to("main", "hands-free", true);
+        let mut waiting: Vec<String> = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            let heard = match spoken.recv_timeout(Duration::from_millis(300)) {
+                Ok(Spoken::Audio(samples)) => state.speech.transcribe(&samples).ok(),
+                Ok(Spoken::Text(text)) => Some(text),
+                Err(_) => None,
+            };
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let busy = || {
+                state.engine.is_busy()
+                    || !state.pending.lock().unwrap().is_empty()
+                    || state.local_pick.lock().unwrap().is_some()
+                    || state.acting.load(Ordering::SeqCst)
+            };
+            if let Some(text) = heard {
+                match handsfree::classify(&text) {
+                    handsfree::Heard::Ignore => {}
+                    handsfree::Heard::Stop => {
+                        waiting.clear();
+                        if busy() {
+                            halt(&app);
+                            let _ = app.emit_to("main", "stop-request", ());
+                        }
+                    }
+                    handsfree::Heard::Off => {
+                        hands_free_stop(&app);
+                        break;
+                    }
+                    handsfree::Heard::Ask(text) => {
+                        let _ = app.emit_to("main", "hands-free-heard", &text);
+                        waiting.push(text);
+                    }
+                }
+            }
+            // One request at a time: what is said during an answer goes
+            // together once it is done.
+            if waiting.is_empty() || busy() {
+                if !waiting.is_empty() {
+                    dev_log(&format!(
+                        "hands-free waits: busy {} pending {} pick {} acting {}",
+                        state.engine.is_busy(),
+                        !state.pending.lock().unwrap().is_empty(),
+                        state.local_pick.lock().unwrap().is_some(),
+                        state.acting.load(Ordering::SeqCst)
+                    ));
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+                continue;
+            }
+            let text = handsfree::join(&waiting);
+            waiting.clear();
+            dev_log(&format!("hands-free asks: {text}"));
+            let info = capture_context(&app);
+            show_overlay(&app, false, info);
+            match send_question(&app, &text, true) {
+                Ok(turn) => {
+                    let _ = app.emit_to(
+                        "main",
+                        "asked",
+                        Asked {
+                            turn,
+                            text,
+                            quiet: false,
+                            scheduled: false,
+                        },
+                    );
+                }
+                Err(e) => {
+                    dev_log(&format!("hands-free could not ask: {e}"));
+                    phase(&app, "error", e);
+                }
+            }
+        }
+    });
+}
+
 /// Pass what was just heard to the AI, with the screen as it is now.
 fn send_live(app: &AppHandle, lines: &[String], with_shot: bool) -> Result<u64, String> {
     let state = app.state::<App>();
@@ -1184,18 +1372,20 @@ fn apply_settings(app: &AppHandle, s: &Settings) -> Option<String> {
             Err(e) => problem = Some(format!("{} is not a valid shortcut: {e}", s.shortcut)),
         }
     }
-    if !s.live_shortcut.trim().is_empty() {
-        match s.live_shortcut.trim().parse::<Shortcut>() {
+    for extra in [&s.live_shortcut, &s.hands_free_shortcut] {
+        if extra.trim().is_empty() {
+            continue;
+        }
+        match extra.trim().parse::<Shortcut>() {
             Ok(sc) => {
                 if let Err(e) = shortcuts.register(sc) {
                     problem.get_or_insert(format!(
-                        "Could not register {}: {e}. Another app may be using it.",
-                        s.live_shortcut
+                        "Could not register {extra}: {e}. Another app may be using it."
                     ));
                 }
             }
             Err(e) => {
-                problem.get_or_insert(format!("{} is not a valid shortcut: {e}", s.live_shortcut));
+                problem.get_or_insert(format!("{extra} is not a valid shortcut: {e}"));
             }
         }
     }
@@ -1407,9 +1597,14 @@ fn stop(app: AppHandle) {
 ///   ask <request>    as if typed into the notch
 ///   allow | deny     answer the step that is waiting
 ///   stop | new       the Stop and New buttons
+///   handsfree        turn hands-free on or off
+///   hear <words>     as if <words> were just said in hands-free
 ///
 /// Lines already in the file at start are ignored. What happened to each
 /// line is appended to `<file>.log`.
+#[cfg(not(debug_assertions))]
+pub fn dev_log(_line: &str) {}
+
 #[cfg(debug_assertions)]
 pub fn dev_log(line: &str) {
     use std::io::Write;
@@ -1436,6 +1631,17 @@ fn watch_dev_script(app: AppHandle) {
         return;
     };
     let log = |line: String| dev_log(&line);
+    // Answers that end, so a script can see how a request went.
+    use tauri::Listener;
+    app.listen_any("ai", |event| {
+        let payload = event.payload();
+        if !payload.contains("\"delta\"") {
+            dev_log(&format!(
+                "ai {}",
+                payload.chars().take(300).collect::<String>()
+            ));
+        }
+    });
     std::thread::spawn(move || {
         let count = |p: &str| std::fs::read_to_string(p).map(|s| s.lines().count());
         let mut seen = count(&path).unwrap_or(0);
@@ -1484,6 +1690,26 @@ fn watch_dev_script(app: AppHandle) {
                     ("stop", _) => {
                         halt(&app);
                         log("stopped".into());
+                    }
+                    ("handsfree", _) => {
+                        hands_free_toggle(&app);
+                        log(format!("hands-free {}", is_hands_free(&app)));
+                    }
+                    // As if these words had just been said in hands-free.
+                    ("hear", words) => {
+                        let input = state
+                            .hands_free
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|h| h.input.clone());
+                        match input {
+                            Some(tx) => {
+                                let _ = tx.send(Spoken::Text(words.to_string()));
+                                log(format!("heard: {words}"));
+                            }
+                            None => log("hands-free is off".into()),
+                        }
                     }
                     ("new", _) => {
                         halt(&app);
@@ -1618,6 +1844,16 @@ fn focus(app: AppHandle) {
         let _ = win.set_focus();
         platform::force_foreground(own_hwnd(&win));
     }
+}
+
+/// Open the action log in the user's text editor.
+#[tauri::command]
+fn open_action_log(state: State<App>) -> Result<(), String> {
+    let file = actlog::path(&state.dir);
+    if !file.exists() {
+        return Err("Nothing has been done on this computer yet, so the log is empty.".into());
+    }
+    platform::shell_open(&file.display().to_string(), None)
 }
 
 #[tauri::command]
@@ -1766,6 +2002,14 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let hands_free = CheckMenuItem::with_id(
+        app,
+        "hands-free",
+        "Hands-free (talk, it acts)",
+        true,
+        false,
+        None::<&str>,
+    )?;
     let capture = CheckMenuItem::with_id(
         app,
         "capture",
@@ -1785,6 +2029,7 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
         app,
         &[
             &open,
+            &hands_free,
             &live,
             &settings,
             &setup_item,
@@ -1796,6 +2041,7 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
     )?;
     *app.state::<App>().capture_item.lock().unwrap() = Some(capture);
     *app.state::<App>().live_item.lock().unwrap() = Some(live);
+    *app.state::<App>().hands_free_item.lock().unwrap() = Some(hands_free);
     *app.state::<App>().update_item.lock().unwrap() = Some(update_item);
 
     let open_typing = |app: &AppHandle| {
@@ -1811,6 +2057,10 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
             "live" => {
                 let app = app.clone();
                 std::thread::spawn(move || live_toggle(&app));
+            }
+            "hands-free" => {
+                let app = app.clone();
+                std::thread::spawn(move || hands_free_toggle(&app));
             }
             "settings" => {
                 open_typing(app);
@@ -1886,13 +2136,20 @@ fn main() {
                         }
                         return;
                     }
-                    let live_key = app
-                        .state::<App>()
-                        .settings
-                        .lock()
-                        .unwrap()
-                        .live_shortcut
-                        .clone();
+                    let (live_key, hands_key) = {
+                        let s = app.state::<App>().settings.lock().unwrap().clone();
+                        (s.live_shortcut, s.hands_free_shortcut)
+                    };
+                    if hands_key
+                        .trim()
+                        .parse::<Shortcut>()
+                        .is_ok_and(|s| &s == shortcut)
+                    {
+                        if event.state() == ShortcutState::Pressed {
+                            std::thread::spawn(move || hands_free_toggle(&app));
+                        }
+                        return;
+                    }
                     if live_key
                         .trim()
                         .parse::<Shortcut>()
@@ -1960,6 +2217,7 @@ fn main() {
             phone::phone_pair_answer,
             phone::phone_pair_cancel,
             phone::phone_unlink,
+            open_action_log,
             passthrough::set_hit_regions
         ])
         .setup(|app| {
@@ -2001,6 +2259,7 @@ fn main() {
                 action_ids: AtomicU64::new(0),
                 private_data: AtomicBool::new(false),
                 local_data: AtomicBool::new(false),
+                loop_guard: Mutex::new(loops::Guard::default()),
                 scheduled_turn: AtomicU64::new(0),
                 target: Mutex::new(0),
                 schedules: Mutex::new(schedule::load(&dir)),
@@ -2028,6 +2287,8 @@ fn main() {
                 capture_item: Mutex::new(None),
                 live: Mutex::new(None),
                 live_item: Mutex::new(None),
+                hands_free: Mutex::new(None),
+                hands_free_item: Mutex::new(None),
                 updates: update::Updates::default(),
                 update_item: Mutex::new(None),
                 task: Mutex::new(None),
@@ -2115,10 +2376,12 @@ fn main() {
                 let state = reaper.state::<App>();
                 let minutes = state.settings.lock().unwrap().keep_warm_minutes;
                 // A quiet stretch in a meeting must not end the session.
-                if state.live.lock().unwrap().is_none() {
+                let listening = state.live.lock().unwrap().is_some()
+                    || state.hands_free.lock().unwrap().is_some();
+                if !listening {
                     state.engine.reap_idle(minutes);
                 }
-                if state.talk.lock().unwrap().is_none() && state.live.lock().unwrap().is_none() {
+                if state.talk.lock().unwrap().is_none() && !listening {
                     state.speech.reap_idle(minutes);
                 }
             });

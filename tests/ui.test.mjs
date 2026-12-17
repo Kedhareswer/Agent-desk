@@ -21,8 +21,8 @@ const fake = () => {
     include_screen: true, hide_from_capture: true, hide_on_blur: false, autostart: false,
     claude_path: "", codex_path: "", keep_warm_minutes: 5,
     voice_model: "base.en", dock_edge: "top", dock_along: 0.5, opacity: 0.92, edge_glow: true,
-    live_shortcut: "Ctrl+Alt+L", live_system_audio: true, auto_update: true,
-    actions_enabled: true, always_allow: ["press_keys"], commands: [], browser_profiles: { chrome: "projects" },
+    live_shortcut: "Ctrl+Alt+L", hands_free_shortcut: "Ctrl+Alt+H", live_system_audio: true, auto_update: true,
+    actions_enabled: true, action_log: true, always_allow: ["press_keys"], commands: [], browser_profiles: { chrome: "projects" },
     claude_config_dir: "", codex_home: "", setup_done: true,
     phone_link: true, phone_relay: "https://ntfy.sh", phone_page: "https://kedhareswer.github.io/Agent-desk/remote/",
   };
@@ -43,6 +43,7 @@ const fake = () => {
         calls.push([cmd, args]);
         if (starting > 0) { starting -= 1; throw "state not managed"; }
         if (cmd === "get_settings") return settings;
+        if (cmd === "open_action_log") throw "Nothing has been done on this computer yet, so the log is empty.";
         if (cmd === "save_settings") { settings = args.settings; return { settings, warning: null }; }
         if (cmd === "status") return { provider: settings.provider, cli_found: window.__fake.cliFound, detail: window.__fake.cliFound ? "C:/claude.exe" : "The `claude` command was not found.", hook_supported: true, voice_model_ready: true };
         if (cmd === "setup_info") return {
@@ -408,6 +409,10 @@ assert.deepEqual((await calls("answer_action")).at(-1), { id: 5, decision: "alwa
 await emit("action", { ...send, id: 6, kind: "open_app", summary: "Open Photoshop", detail: "", status: "failed", result: "There is no app called \"Photoshop\" in the Start menu." });
 assert.match(await page.textContent(".msg.act[data-id='6'] .act-error"), /no app called/);
 assert.equal(await page.locator(".msg.act").count(), 1);
+// A request stopped for going round in circles says so, on the same line.
+await emit("action", { ...send, id: 9, kind: "open_app", summary: "Open Zqxwvbn Studio", detail: "", status: "failed", result: "Stopped: it kept trying the same thing. Ask another way, or do this step yourself." });
+assert.match(await page.textContent(".msg.act[data-id='9'] .act-error"), /kept trying the same thing/);
+await snap("act-loop-stopped");
 // Stop takes away a pending question.
 await emit("action", { ...send, id: 7, status: "ask" });
 await page.click("#stop");
@@ -636,6 +641,32 @@ await emit("ai", { turn: schedTurn, kind: "delta", text: "You have two meetings 
 await emit("ai", { turn: schedTurn, kind: "done", text: "" });
 await page.keyboard.press("Control+n");
 
+/* ----- hands-free: talk, it acts ----- */
+
+await emit("hands-free", true);
+assert.equal(await notch("state"), "handsfree");
+assert.equal(await page.textContent("#label"), "Hands-free");
+assert.match(await page.textContent("#top-line"), /stop listening/);
+assert.ok(await page.isVisible("#mic"));
+await snap("9-hands-free");
+// A sentence becomes an ordinary request, steps and all.
+let hfTurn = await page.evaluate(() => window.__fake.nextTurn());
+await emit("asked", { turn: hfTurn, text: "open my downloads folder", quiet: false });
+await emit("action", { id: 40, turn: hfTurn, kind: "open_path", summary: "Open Downloads", detail: "", status: "running", result: "", always: false });
+// What is said meanwhile waits for this answer, and the notch says so.
+await emit("hands-free-heard", "and sort it by date");
+assert.equal(await page.textContent("#top-line"), "Next: and sort it by date");
+await emit("action", { id: 40, turn: hfTurn, kind: "open_path", summary: "Open Downloads", detail: "", status: "done", result: "", always: false });
+await emit("ai", { turn: hfTurn, kind: "delta", text: "Opened your Downloads folder." });
+await emit("ai", { turn: hfTurn, kind: "done", text: "" });
+assert.equal(await notch("state"), "handsfree", "back to listening after the answer");
+await page.waitForFunction(() => /Downloads/.test(document.querySelector(".msg.ai")?.textContent || ""), null, { timeout: 3000 });
+assert.match(await page.textContent(".msg.ai"), /Downloads/, "the answer stays on screen");
+await snap("9-hands-free-answer");
+await emit("hands-free", false);
+assert.notEqual(await notch("state"), "handsfree");
+await page.keyboard.press("Control+n");
+
 /* ----- live mode: "work with me" ----- */
 
 await emit("live", true);
@@ -786,6 +817,17 @@ await snap("6-settings");
 
 // Actions: on by default, "always allow" can be undone, commands are saved.
 assert.ok(await page.isChecked('[name="actions_enabled"]'));
+// The action log: on by default, opened from here, and says when it is empty.
+assert.ok(await page.isChecked('[name="action_log"]'));
+await page.click("#open-log");
+await page.waitForFunction(() => document.getElementById("log-msg").textContent.includes("log is empty"));
+assert.ok((await calls("open_action_log")).length === 1);
+await page.locator("#open-log").scrollIntoViewIfNeeded();
+await snap("6-settings-actions");
+await page.locator("#hands-free-shortcut-input").scrollIntoViewIfNeeded();
+assert.equal(await page.inputValue("#hands-free-shortcut-input"), "Ctrl+Alt+H");
+await snap("6-settings-shortcuts");
+await page.click('[name="action_log"]');
 assert.equal(await page.textContent("#allowed-list .chip"), "Pressing keys\u00d7");
 await page.click("#allowed-list .chip button");
 assert.match(await page.textContent("#allowed-list"), /Every risky step asks first/);
@@ -901,6 +943,7 @@ assert.equal(saved.hide_from_capture, false);
 assert.equal(saved.auto_update, false);
 assert.equal(saved.keep_warm_minutes, 5);
 assert.equal(saved.actions_enabled, true);
+assert.equal(saved.action_log, false, "the log can be turned off");
 assert.deepEqual(saved.always_allow, []);
 assert.deepEqual(saved.browser_profiles, {});
 assert.deepEqual(saved.commands, [{ name: "Build site", command: "npm run build" }]);

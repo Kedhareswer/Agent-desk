@@ -38,6 +38,8 @@ pub struct Settings {
     pub edge_glow: bool,
     /// Turns "work with me" live mode on and off.
     pub live_shortcut: String,
+    /// Turns hands-free (talk, it acts) on and off.
+    pub hands_free_shortcut: String,
     /// In live mode, also listen to what the computer is playing (the other
     /// people in a call), not just the microphone.
     pub live_system_audio: bool,
@@ -46,6 +48,9 @@ pub struct Settings {
     /// Let the AI act on the computer (open apps and pages, type, press
     /// keys, run saved commands, schedule tasks). Never in live mode.
     pub actions_enabled: bool,
+    /// Keep a record of every desktop step on this computer
+    /// (`<config>/action-log.txt`).
+    pub action_log: bool,
     /// Action types the user chose "Always allow" for, e.g. "press_keys"
     /// or "run_command:build site". These no longer ask first.
     pub always_allow: Vec<String>,
@@ -103,9 +108,11 @@ impl Default for Settings {
             opacity: 0.92,
             edge_glow: true,
             live_shortcut: "Ctrl+Alt+L".into(),
+            hands_free_shortcut: "Ctrl+Alt+H".into(),
             live_system_audio: true,
             auto_update: true,
             actions_enabled: false,
+            action_log: true,
             always_allow: Vec::new(),
             commands: Vec::new(),
             sequences: Vec::new(),

@@ -36,6 +36,7 @@ fn main() {
             "phone_pair_answer",
             "phone_pair_cancel",
             "phone_unlink",
+            "open_action_log",
         ]),
     ))
     .expect("failed to run tauri-build");

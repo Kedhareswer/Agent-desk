@@ -16,6 +16,15 @@ pub enum Step {
     Draft { recipient: String, body: String },
 }
 
+/// Whether a plan may run on the device. Opening a console or system tool
+/// (`actions::is_powerful_app`) must ask first, and this path cannot ask,
+/// so such a request goes the ordinary way, through `checked_call`.
+pub fn may_run_here(steps: &[Step]) -> bool {
+    !steps
+        .iter()
+        .any(|s| matches!(s, Step::Open(name) if actions::is_powerful_app(name)))
+}
+
 fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.get(..prefix.len())
         .filter(|s| s.eq_ignore_ascii_case(prefix))?;
@@ -322,6 +331,20 @@ fn decide(name: &str, focus: bool) -> (Resolution, u128) {
     )
 }
 
+/// Write an on-device open or switch to the action log, then pass it on.
+fn logged(
+    app: &AppHandle,
+    turn: u64,
+    name: &str,
+    focus: bool,
+    done: Result<(String, u128, u128), String>,
+) -> Result<(String, u128, u128), String> {
+    let verb = if focus { "Switch to" } else { "Open" };
+    let outcome = done.as_ref().map(|d| d.0.clone()).map_err(Clone::clone);
+    tasks::log_local(app, turn, &format!("{verb} {name} (on device)"), &outcome);
+    done
+}
+
 fn perform(
     query: &str,
     target: &Target,
@@ -349,6 +372,13 @@ fn perform(
             }
         }
         Target::Launch { label, target } => {
+            // The name said may differ from what it matched ("open prompt"
+            // finding Command Prompt): check what would really start.
+            if actions::is_powerful_app(label) || actions::is_powerful_app(query) {
+                return Err(format!(
+                    "{label} can run commands, so Agent Desk asks before opening it. Ask the AI to open it, and allow it when asked."
+                ));
+            }
             let before: Vec<isize> = platform::list_windows().iter().map(|w| w.0).collect();
             platform::shell_open(target, None)
                 .map_err(|e| format!("Could not open {label}: {e}."))?;
@@ -607,17 +637,19 @@ fn carry(
                         )?;
                         return Ok(Carry::Wait);
                     }
-                    Resolution::One(target) => match perform(&name, &target, current) {
-                        Ok((note, dispatch, ready)) => {
-                            dispatch_us = dispatch_us.saturating_add(dispatch);
-                            ready_us = ready_us.saturating_add(ready);
-                            notes.push(note);
+                    Resolution::One(target) => {
+                        match logged(app, turn, &name, focus, perform(&name, &target, current)) {
+                            Ok((note, dispatch, ready)) => {
+                                dispatch_us = dispatch_us.saturating_add(dispatch);
+                                ready_us = ready_us.saturating_add(ready);
+                                notes.push(note);
+                            }
+                            Err(e) => {
+                                notes.push(e);
+                                return fail(app, turn, notes.join("\n")).map(|()| Carry::Done);
+                            }
                         }
-                        Err(e) => {
-                            notes.push(e);
-                            return fail(app, turn, notes.join("\n")).map(|()| Carry::Done);
-                        }
-                    },
+                    }
                 }
             }
         }
@@ -692,7 +724,8 @@ pub fn pick_local(app: AppHandle, index: usize) -> Result<(), String> {
         return fail(&app, turn, "That choice is not available.".into());
     };
     let current = || state.engine.current_turn() == turn && !crate::is_live(&app);
-    match perform(&pending.query, &target, &current) {
+    let done = perform(&pending.query, &target, &current);
+    match logged(&app, turn, &pending.query, false, done) {
         Ok((note, dispatch, ready)) => {
             let mut notes = pending.notes;
             notes.push(note);
@@ -934,6 +967,23 @@ pub fn teams_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consoles_and_system_tools_are_not_opened_here() {
+        for request in [
+            "Open Command Prompt",
+            "open powershell",
+            "launch Terminal",
+            "open regedit",
+        ] {
+            let plan = parse(request).expect(request);
+            assert!(!may_run_here(&plan), "{request} must go the way that asks");
+        }
+        let plan = parse("Open Calculator and then open cmd").unwrap();
+        assert!(!may_run_here(&plan));
+        assert!(may_run_here(&parse("open Paint").unwrap()));
+        assert!(may_run_here(&parse("switch to Notepad").unwrap()));
+    }
 
     #[cfg(windows)]
     #[test]

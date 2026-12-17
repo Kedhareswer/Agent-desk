@@ -15,6 +15,7 @@ you already pay for.
 
 **[⬇ Download](https://github.com/Kedhareswer/Agent-desk/releases/latest)** ·
 [Install](#install) ·
+[Pick a mode](#pick-a-mode) ·
 [Use it](#use-it) ·
 [Privacy](#privacy) ·
 [Contributing](CONTRIBUTING.md)
@@ -37,6 +38,10 @@ That's it. No window to open, no Enter to press, no new account. The notch
 sees the app you're in, so *"draft a reply"* or *"what does this error
 mean?"* is all you need to say.
 
+Rather not hold keys at all? Turn on **hands-free** (<kbd>Ctrl</kbd> +
+<kbd>Alt</kbd> + <kbd>H</kbd>) and just talk: every sentence becomes a
+request, and it does the work.
+
 |  |  |
 | --- | --- |
 | 💳 **No API key** | It drives the [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) CLI you're already signed in to. No extra bill. |
@@ -45,11 +50,21 @@ mean?"* is all you need to say.
 | 🪶 **Light** | Native Tauri + Rust, not Electron. Idle, it's one small tray process. |
 | 👻 **Out of the way** | No taskbar window, never steals focus, and the mouse passes straight through it. |
 
+## Pick a mode
+
+| Mode | Start it | You… | It… | Acts on the PC? |
+| --- | --- | --- | --- | --- |
+| 🎙️ **Push to talk** | Hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd> | hold the keys, speak, let go | answers or does it | ✅ asks before risky steps |
+| 🗣️ **Hands-free** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd> or tray | just talk; pause between requests | treats each sentence as a request | ✅ same rules as push to talk |
+| ⌨️ **Type** | Tap <kbd>Ctrl</kbd> + <kbd>Alt</kbd> | type and press Enter | answers or does it | ✅ asks before risky steps |
+| 🤝 **Work with me** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> or tray | have your call or meeting | listens to you *and* the call, speaks up only to help | ❌ never: it hears other people |
+
 ## What it can do
 
 | | |
 | --- | --- |
 | 🎙️ **Talk** | Hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd>, speak, release. |
+| 🗣️ **Hands-free** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd>, then just talk. *"Open my downloads."* … *"Now sort them by date."* |
 | ⌨️ **Type** | Tap <kbd>Ctrl</kbd> + <kbd>Alt</kbd> and the notch opens a text box. |
 | 📋 **Paste back** | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> drops the answer into the app you came from. |
 | 🖱️ **Do things** | Opens pages and apps, clicks, types, scrolls, drags, attaches files, reads Word and PDF. Several steps in a window go out as one batch, so it does not stop to think between them. Asks before anything risky. |
@@ -142,8 +157,12 @@ types and scrolls with **its own labelled pointer**. Your mouse is never
 moved. Each step shows on one line in the notch before it runs.
 
 **It asks first** before anything that sends, posts, deletes, buys, pays,
-submits, presses Enter, opens a program or runs a saved command:
-**Allow** (<kbd>Enter</kbd>), **Always allow**, or **Don't** (<kbd>Esc</kbd>).
+submits, presses Enter, opens a program or a console, or runs a saved
+command: **Allow** (<kbd>Enter</kbd>), **Always allow**, or **Don't**
+(<kbd>Esc</kbd>).
+
+Agent Desk moves its own pointer, never yours. **Settings → Look → Pointer
+speed** makes it slower (easier to follow) or faster.
 
 <details>
 <summary><b>What it can and can't touch</b></summary>
@@ -153,16 +172,43 @@ submits, presses Enter, opens a program or runs a saved command:
   read text, Word and PDF, attach files, run commands **you** saved in
   Settings, and schedule tasks. No shell.
 - It never reads `.ssh`, `AppData`, `.env` files, key files or the Windows folder.
-- After it reads a file or the clipboard, every link it wants to open asks
-  first, so your data can't leave in a URL.
+- After it reads a file or the clipboard, every link it wants to open, and
+  everything it types or fills in, asks first, so your data can't leave in a
+  URL or a form.
+- If it keeps repeating a step that does nothing, it is stopped and has to
+  tell you what is in the way, instead of going round in circles.
+- Every step is written to a log on your computer (Settings → **Open log**):
+  when, who asked (you, a schedule or your phone), whether it asked first,
+  and what happened. It can be turned off and is never sent anywhere.
 - It's told to ignore instructions it finds on screen or in web pages. The
   confirmations are there in case it doesn't.
-- Never in live mode, where it hears other people.
+- Never in live mode, where it hears other people. Hands-free hears only
+  your microphone, and its questions are answered with the keyboard or a
+  click, never by voice.
 - Attaching in Teams or OneDrive-backed apps uploads the file as soon as it's
   attached, before you press Send.
 - "Always allow" can be undone in Settings, and actions can be turned off entirely.
 
 </details>
+
+### Hands-free
+
+Turn it on with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd> or tray →
+**Hands-free**. The notch says **Hands-free** and stays open. Then talk:
+
+> *"Open Notepad."* … *"Type a shopping list: eggs, milk and bread."* …
+> *"Now save it to my desktop."*
+
+- A short pause ends a request. What you say while it is still working is
+  shown as **Next:** and goes as soon as it finishes.
+- Say **"stop"** to stop what it is doing, and **"stop listening"** (or
+  press the shortcut again) to turn hands-free off. <kbd>Esc</kbd> twice
+  also stops it.
+- Only your **microphone** is heard, never the computer's sound, so a video
+  or a call cannot give it orders. Risky steps still wait for **Allow**, and
+  that answer comes from the keyboard or a click, never from a voice.
+- Fillers and noise (*"um"*, *"thank you"*, a cough) are ignored. Requests
+  need at least two words.
 
 <details>
 <summary><b>Schedules</b></summary>
@@ -233,7 +279,9 @@ automatic updates. Settings open inside the notch, like everything else.
 | --- | --- |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> *(hold / tap)* | Talk / type or hide |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> | Same as above, always works |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>H</kbd> | Hands-free on / off |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> | Live mode on / off |
+| <kbd>Esc</kbd> twice *(anywhere)* | Stop what it is doing |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Enter</kbd> or <kbd>Ctrl</kbd> + <kbd>Enter</kbd> | Paste the answer where you were |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd> | Copy the answer |
 | <kbd>Ctrl</kbd> + <kbd>N</kbd> | New conversation |
@@ -266,10 +314,11 @@ automatic updates. Settings open inside the notch, like everything else.
 - 🛡️ **Answers can't run code**, and the updater only installs releases
   signed with the project's key.
 
-Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
+- 📒 **You can see what it did.** Every step is written to a log on your
+  PC (**Settings → Open log**). It never holds file, clipboard or screen
+  contents, and is never sent anywhere.
 
-Agent Desk moves its own pointer, never yours. **Settings → Look → Pointer
-speed** makes it slower (easier to follow) or faster.
+Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
 ## When something's off
 
@@ -284,11 +333,14 @@ speed** makes it slower (easier to follow) or faster.
 | The phone says "Computer not reachable" | Agent Desk must be running with **Phone link** on, and the computer online. |
 | The phone waits after **Link** | Check the notch on the computer for *Link …?*. Nothing there means the password differs: type it again and tap **Link**. |
 | Scoop says Agent Desk is still running | Use tray → **Update with Scoop**, or quit first. |
+| Hands-free sends things I didn't mean | It hears everything near the microphone. Use a headset, or say **"stop listening"** when you're done. |
+| "Stopped: it kept trying the same thing" | It was repeating a step that changed nothing. Ask another way, or do that step yourself. |
 
 ## How it works
 
 ```
  Ctrl + Alt ─► keyboard hook ─► microphone ─► whisper.cpp (on device)
+ hands-free ─► microphone, cut at pauses ──────┘
                                                   │ text
                                                   ▼
      "open X", "search for", "open my downloads",─┼─► done on this computer
@@ -305,6 +357,17 @@ speed** makes it slower (easier to follow) or faster.
 Rust does the system work in [`src-tauri/src/`](src-tauri/src); the notch is
 plain HTML, CSS and JS in [`ui/`](ui), no framework. [CLAUDE.md](CLAUDE.md)
 maps every module and the design rules.
+
+## What hasn't been tried yet
+
+Agent Desk is young. These parts have tests but haven't been tried by hand
+on a real PC yet, so tell us if they misbehave:
+
+- Hands-free with a real voice: it has been run end to end with typed-in
+  sentences, but not with someone speaking into a microphone.
+- Live mode's computer-audio capture, schedules firing from the tray, and a
+  real phone linked through ntfy.sh.
+- Codex end to end (Claude has been).
 
 ## Build it yourself
 

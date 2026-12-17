@@ -28,12 +28,13 @@ const STATES = {
   confirm: ["Needs your OK", "#ffd58a"],
   acting: ["Working on it", "#9fe3c4"],
   live: ["Working with you", "#7fe3ff"],
+  handsfree: ["Hands-free", "#b8f28b"],
   error: ["Couldn't do that", "#ff8f8f"],
   interrupted: ["Stopped unexpectedly", "#ffd58a"],
 };
 const MODELS = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
-const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page", "pointer_speed"];
-const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "phone_link"];
+const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "hands_free_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page", "pointer_speed"];
+const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "action_log", "phone_link"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HISTORY_KEY = "agent-desk.history";
 const HISTORY_MAX = 40;
@@ -61,6 +62,7 @@ const state = {
   lastEvent: 0,         // when the answer in progress last showed a sign of life
   askedAt: 0,
   live: false,         // "work with me" mode is on
+  handsFree: false,    // hands-free is on: every sentence said is a request
   quiet: null,         // a live check-in whose answer is not shown yet
   tucked: false,       // the finished answer was put away; only the notch remains
   hover: false,        // the cursor is over the notch (told by the app: the window is click-through)
@@ -88,9 +90,12 @@ function setPhase(phase, top, label) {
   setView(phase === "idle" ? "input" : "status");
 }
 
+const HANDS_FREE_HINT = "Say what to do. Say \u201cstop listening\u201d to end.";
+
 // What the notch shows when nothing is in progress.
 function rest(top) {
   if (state.live) setPhase("live", top ?? el.topLine.textContent);
+  else if (state.handsFree) setPhase("handsfree", top ?? HANDS_FREE_HINT);
   else setPhase(state.answer.trim() ? "done" : "idle", top ?? contextLine());
 }
 
@@ -155,7 +160,7 @@ function readingMs(text) {
 
 function canTuck() {
   const typing = document.activeElement === el.prompt && el.notch.dataset.view === "input";
-  return state.phase === "done" && !state.busy && !state.live && !state.asking && !state.messageDraft && !typing && !state.pinned && !state.speaking &&
+  return state.phase === "done" && !state.busy && !state.live && !state.handsFree && !state.asking && !state.messageDraft && !typing && !state.pinned && !state.speaking &&
     el.settings.hidden && el.setup.hidden && el.history.hidden && el.notice.hidden;
 }
 
@@ -1615,6 +1620,15 @@ $("setup-next").addEventListener("click", () => { setup.page = Math.min(2, setup
 $("setup-back").addEventListener("click", () => { setup.page = Math.max(0, setup.page - 1); showSetupPage(); });
 el.settings.elements.provider.addEventListener("change", showProviderFields);
 el.settings.elements.opacity.addEventListener("input", showOpacity);
+$("open-log").addEventListener("click", async () => {
+  $("log-msg").textContent = "";
+  try {
+    await invoke("open_action_log");
+  } catch (err) {
+    $("log-msg").textContent = String(err);
+  }
+});
+
 $("add-command").addEventListener("click", () => {
   state.draft.commands.push({ name: "", command: "" });
   renderCommands();
@@ -1686,6 +1700,8 @@ el.settings.addEventListener("submit", async (e) => {
   };
   if (next.wake_mode === "shortcut" && !next.shortcut) return warn("Set a shortcut, or choose wake keys, so you can open Agent Desk.");
   if (next.shortcut && next.shortcut === next.live_shortcut) return warn("The talk shortcut and the live-mode shortcut must be different.");
+  const keys = [next.shortcut, next.live_shortcut, next.hands_free_shortcut].filter(Boolean);
+  if (new Set(keys).size < keys.length) return warn("Each shortcut must be different.");
   if (next.commands.some((c) => !c.name || !c.command)) return warn("Each saved command needs a name and the command to run.");
   const names = next.commands.map((c) => c.name.toLowerCase());
   if (new Set(names).size !== names.length) return warn("Give each saved command a different name.");
@@ -1942,7 +1958,7 @@ listen("phase", ({ payload }) => {
     setPhase("preparing", text);
   } else if (phase === "cancelled") {
     // The keys turned out to be an ordinary shortcut. Go back to how it was.
-    if (state.live) rest();
+    if (state.live || state.handsFree) rest();
     else if (el.panel.hidden) invoke("hide");
     else setPhase(state.busy ? "thinking" : state.answer ? "done" : "idle", "");
   } else if (phase === "error") {
@@ -1982,6 +1998,25 @@ listen("live", ({ payload }) => {
     if (el.panel.hidden) invoke("hide");
     else rest("");
   }
+});
+// Hands-free was switched on or off. Every sentence said is a request; the
+// latest answer stays until the next one, and the notch never tucks away.
+listen("hands-free", ({ payload }) => {
+  if (payload === state.handsFree) return void (payload && !state.busy && rest());
+  state.handsFree = payload;
+  if (payload) {
+    closeOverlays();
+    showNotice("");
+    untuck();
+    if (!state.busy) rest(HANDS_FREE_HINT);
+  } else if (!state.busy) {
+    if (el.panel.hidden) invoke("hide");
+    else rest(contextLine());
+  }
+});
+// A sentence was heard; it goes as a request once the current one is done.
+listen("hands-free-heard", ({ payload }) => {
+  if (state.handsFree && state.busy) el.topLine.textContent = `Next: ${payload}`;
 });
 // Show the latest thing heard, so it is clear the app is following along.
 listen("live-heard", ({ payload }) => {

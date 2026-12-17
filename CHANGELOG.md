@@ -10,6 +10,32 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **It notices when it is going round in circles.** If the AI tries the same
+  step again and nothing changes, or flips between the same few steps, that
+  step is refused and it is told to try something else. If it carries on,
+  the request is stopped and it has to tell you what is in the way, instead
+  of clicking the same dead button for minutes. Scrolling a long page or
+  copying between two windows is not mistaken for a loop.
+- **Hands-free.** Press Ctrl + Alt + H (or tray → Hands-free) and just
+  talk: each sentence becomes a request and Agent Desk does it, with no keys
+  to hold. Say "stop" to stop it and "stop listening" to end. It hears only
+  your microphone, never the computer's sound, and risky steps still wait
+  for your Allow from the keyboard or a click.
+- **An action log.** Every step Agent Desk takes on your computer is written
+  to a log on this computer: when, who asked (you, a schedule or your
+  phone), whether it asked you first, and what happened. Open it from
+  Settings → Actions → **Open log**. It can be turned off there, and it is
+  never sent anywhere.
+
+### Fixed
+
+- Saying "open Command Prompt" (or PowerShell, Terminal and other consoles)
+  opened it on the spot without asking. It now asks first, like every other
+  way of opening one. Opening and switching apps on the device is now in the
+  action log too.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

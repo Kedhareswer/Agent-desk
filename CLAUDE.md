@@ -43,6 +43,7 @@ asking:
 | Push to talk | Hold Ctrl + Alt (or the user's shortcut, default Ctrl + Alt + Space) | Records while held. On release: transcribe locally, send with a screenshot, answer streams into the notch. No Enter key. |
 | Type | Tap Ctrl + Alt (held < 280 ms) | Notch takes focus with a text field. |
 | Work with me (live) | Ctrl + Alt + L or tray | Listens continuously to the microphone ("Me") and the computer's audio ("Them"), cuts speech at pauses, transcribes, and sends each batch with a screenshot at most every 15 s. The AI replies with a single "." when it has nothing useful; the UI shows nothing for those. |
+| Hands-free | Ctrl + Alt + H (`hands_free_shortcut`) or tray | Listens to the **microphone only** (never system audio), cuts at pauses, and sends each sentence (`handsfree::classify`: two words or more, fillers and Whisper inventions ignored) as an ordinary request, exactly like push to talk: actions, confirmations, loop guard and log all apply. Said while busy: queued and shown as "Next:". "Stop" halts; "stop listening" turns it off. Approvals are never by voice. The hold gesture does nothing while it is on (it would record twice). Never starts by itself; live mode and hands-free turn each other off. |
 | Insert | Ctrl + Alt + Enter (registered while visible) or Ctrl + Enter in the notch | Pastes the last answer into the app the user came from. |
 | Act | Any request in push to talk or type mode | The AI may call Agent Desk's actions. Each step shows in the notch; risky ones wait for Allow / Always allow / Don't (Enter / Esc). Never in live mode. |
 | Scheduled | A schedule's time comes (tray process checks every 20 s) | Starts a fresh conversation with the schedule's prompt, as if the user asked, and shows it in the notch. |
@@ -58,6 +59,8 @@ src-tauri/                  Rust (Tauri 2) – all system work
   src/local.rs              Explicit open / launch / switch commands, handled
                             before any provider or screenshot. Ambiguous app
                             names are offered in the notch. Exact Teams drafts.
+  src/handsfree.rs          Pure: what a sentence heard in hands-free means
+                            (request, "stop", "stop listening", noise)
   src/quick.rs              Pure: more requests understood without the AI
                             (web address, search, home folders, saved
                             command, one chord, quoted typing, time, date),
@@ -72,6 +75,11 @@ src-tauri/                  Rust (Tauri 2) – all system work
   src/actions.rs            Pure: the allowed actions, argument checks,
                             which ones need confirmation, tool definitions,
                             Start-menu and window matching
+  src/loops.rs              Pure: notices the AI repeating a step with the
+                            same result, or a short cycle; refuses it, then
+                            stops the request (`Guard`, `MAX_STEPS`)
+  src/actlog.rs             The action log: one tab-separated line per
+                            finished step in <config>/action-log.txt
   src/mcp.rs                Minimal MCP server (HTTP on 127.0.0.1, bearer
                             token, no Origin) the CLIs call actions through
   src/tasks.rs              Runs actions with the notch in the loop
@@ -149,7 +157,7 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   `list_models`, `download_speech`, `set_hit_regions` (passthrough.rs),
   `teams_draft`, `pick_local` (local.rs), `save_sequence`, `run_sequence`,
   `phone_info`, `phone_pair_start`, `phone_pair_answer`,
-  `phone_pair_cancel`, `phone_unlink` (phone.rs).
+  `phone_pair_cancel`, `phone_unlink` (phone.rs), `open_action_log`.
 - **Rust → UI:** events emitted to the `main` window:
   - `ai` `{turn, kind: delta|done|error, text}` answer stream. Also
     `local` (a result made on the device; `done` then carries `"local"`),
@@ -170,7 +178,8 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   - `hover` (bool) the cursor is over the notch (the window is
     click-through, so it has no hover of its own).
   - `wake` `{title, process, has_screen, typing}`, `refocus`, `level`
-    (0–1 loudness; not drawn any more), `live` (bool), `live-heard` `{who, text}`, `live-note`,
+    (0–1 loudness; not drawn any more), `live` (bool), `live-heard` `{who, text}`, `live-note`, `hands-free` (bool),
+    `hands-free-heard` (a sentence said while busy, sent next),
     `insert-request`, `open-settings`, `settings-changed`.
   - `phone-pair` `{name}` a phone with the right password wants to link;
     Settings asks Allow / Don't (`phone_pair_answer`).
@@ -318,9 +327,31 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   both pages under the policy.
 - **Shown before it runs.** Every step is emitted as an `action` event
   before anything happens, even harmless ones.
+- **No going round in circles** (`loops.rs`, `App::loop_guard`, checked in
+  `checked_call` after parsing). Each step that reports the screen is
+  remembered with a fingerprint of what came back. A step already done
+  twice with the same result, and no progress from any other step since
+  (`wait`: five times), or the last 2–3 steps repeating with the same
+  results, is refused with a message telling the AI to try something else
+  or stop. A second refusal, or more than `MAX_STEPS` (200) steps, refuses
+  everything else in the request and shows why in the notch. Steps inside a
+  plan other than the last are not remembered (they only say "done"). A
+  step whose result changed is never a loop, so scrolling a long page or
+  copying between two windows is fine. Never loosen this to let a stuck
+  model try longer.
+- **Action log** (`actlog.rs`, setting `action_log`, on by default):
+  `emit_action` writes one line for every step that ends `done`, `failed`
+  or `denied`: local time, from (`you`/`schedule`/`phone`), outcome (with
+  "after asking"), kind, the notch's summary and short result, each cut
+  to 300 characters, no tabs or line breaks. Never file, clipboard or
+  screen contents. Over 2 MB it moves to `action-log.old.txt`. It lives in
+  the config folder (under AppData, which the AI cannot read). Settings →
+  Open log (`open_action_log`) opens it in the default editor.
 - **Instructions on screen are data.** `ACTIONS_PROMPT` tells the model to
   act only on the user's own words and to treat screen, page and tool text
   as information. Live mode never gets tools (other people's speech).
+  Hands-free does, because it hears only the microphone; never add system
+  audio to it, and never let a voice answer a confirmation.
 - **The server** (`mcp.rs`) binds `127.0.0.1` on a random port, requires a
   random bearer token per app run (BCryptGenRandom), and refuses any
   request carrying an `Origin` header (a web page). The token is checked
@@ -340,6 +371,11 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
 - They run through `tasks::run_quick` -> `run_steps` -> `checked_call`, the
   same gate as the AI's tool calls: `actions_enabled`, confirmations,
   "Always allow", private-data rules. Never add a second executor.
+- `local.rs` opens and switches apps itself and cannot ask, so it must
+  never open an app that asks first: `local::may_run_here` sends a request
+  naming a console or system tool (`is_powerful_app`) the ordinary way, and
+  `perform` refuses one that a name resolved to. Its opens and switches are
+  written to the action log (`tasks::log_local`).
 - A local turn holds the engine busy (`begin_local`) until `end_local(turn)`;
   `end_local` only clears busy for its own turn, so a Stop followed by a new
   request is never marked idle underneath.
@@ -518,7 +554,8 @@ edge, a soft screen-edge glow while listening.
 - **State colours** (`STATES` in `main.js`) drive `--glow`: listening
   `#ffc18f`, transcribing `#ff99a8`, preparing `#ffeb85`, thinking
   `#c299ff`, answering `#82ff9e`, acting `#9fe3c4`, confirm `#ffd58a`,
-  done/idle `#8ab4ff`, live `#7fe3ff`, error `#ff8f8f`.
+  done/idle `#8ab4ff`, live `#7fe3ff`, hands-free `#b8f28b`,
+  error `#ff8f8f`.
 - **Actions** share one `.msg.act` line under the answer (`state.step`).
   Each new step replaces the text in place (old slides up and out, then the
   new one slides in; timers, not animation events, because reduced motion
@@ -698,6 +735,10 @@ only a person can try it), the Pointer speed setting, voice.
 - Schedules have unit tests for timing but have not fired from the real
   tray app yet.
 
+- Hands-free with a real voice: run end to end in the app on 2026-12-17
+  through the script hook (`handsfree`, `hear <words>`: a plain request, a
+  console that asked and was refused, "stop listening"), and the microphone
+  listener started, but nobody spoke into it.
 - Microphone capture, the Ctrl + Alt hook, paste into other apps, the
   click-through glow window, dragging between edges, and whether the notch
   appears without stealing focus.

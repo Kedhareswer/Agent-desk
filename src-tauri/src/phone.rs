@@ -285,6 +285,7 @@ fn run_task(app: &AppHandle, device: &str, text: &str) {
     }
     let busy = state.engine.is_busy()
         || crate::is_live(app)
+        || crate::is_hands_free(app)
         || state.talk.lock().unwrap().is_some()
         || !state.pending.lock().unwrap().is_empty()
         || state.local_pick.lock().unwrap().is_some()
@@ -446,6 +447,11 @@ pub fn stopped_here(app: &AppHandle) {
 }
 
 /* ---------- commands for the notch ---------- */
+
+/// The turn of the phone task running now, if any.
+pub fn task_turn(phone: &Phone) -> Option<u64> {
+    phone.task.lock().unwrap().as_ref().map(|t| t.turn)
+}
 
 #[derive(Serialize)]
 pub struct PhoneInfo {

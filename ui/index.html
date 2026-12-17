@@ -152,6 +152,9 @@
               <label>Work with me (live mode) on and off
                 <input name="live_shortcut" id="live-shortcut-input" class="shortcut" placeholder="Click, then press keys" readonly>
               </label>
+              <label>Hands-free (talk, it acts) on and off
+                <input name="hands_free_shortcut" id="hands-free-shortcut-input" class="shortcut" placeholder="Click, then press keys" readonly>
+              </label>
               <label>Speech model
                 <select name="voice_model">
                   <option value="tiny.en">Tiny, English (75 MB, fastest)</option>
@@ -226,6 +229,8 @@
               <h3>Actions</h3>
               <label class="switch"><input type="checkbox" name="actions_enabled"><span>Let Agent Desk act on this computer: open apps and pages, switch windows, type and press keys</span></label>
               <small>Each step shows in the notch. Anything that sends, deletes, buys or runs a command waits for your OK. Never in live mode.</small>
+              <label class="switch"><input type="checkbox" name="action_log"><span>Keep a log of every step on this computer</span></label>
+              <div><button type="button" id="open-log" class="small">Open log</button> <small id="log-msg"></small></div>
               <div class="sub">Always allowed</div>
               <div id="allowed-list" class="chips"></div>
               <div class="sub">Browser profiles <small>Chosen once, then used without asking.</small></div>

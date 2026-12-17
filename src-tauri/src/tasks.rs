@@ -50,6 +50,63 @@ pub struct ActionEvent {
     pub result: String,
     /// Whether "Always allow" may be offered for this step.
     pub always: bool,
+    /// The user was asked first (for the action log; not sent).
+    #[serde(skip)]
+    pub asked: bool,
+}
+
+/// Who a request came from, for the action log.
+fn origin(state: &App, turn: u64) -> &'static str {
+    if crate::phone::task_turn(&state.phone) == Some(turn) {
+        "phone"
+    } else if turn != 0 && state.scheduled_turn.load(Ordering::SeqCst) == turn {
+        "schedule"
+    } else {
+        "you"
+    }
+}
+
+/// An open or switch done on the device (`local.rs`), for the action log.
+pub fn log_local(app: &AppHandle, turn: u64, summary: &str, outcome: &Result<String, String>) {
+    let (status, result) = match outcome {
+        Ok(note) => ("done", note.as_str()),
+        Err(e) => ("failed", e.as_str()),
+    };
+    log_step(
+        app,
+        &ActionEvent {
+            id: 0,
+            turn,
+            kind: "open_app",
+            summary: summary.to_string(),
+            detail: String::new(),
+            status,
+            result: result.to_string(),
+            always: false,
+            asked: false,
+        },
+    );
+}
+
+/// One line in the action log for a finished step (if the user keeps one).
+fn log_step(app: &AppHandle, ev: &ActionEvent) {
+    let state = app.state::<App>();
+    if !state.settings.lock().unwrap().action_log {
+        return;
+    }
+    let (y, mo, d, h, mi) = platform::local_now();
+    crate::actlog::append(
+        &state.dir,
+        &crate::actlog::Entry {
+            when: crate::actlog::when(y, mo, d, h, mi),
+            from: origin(&state, ev.turn),
+            status: ev.status,
+            asked: ev.asked,
+            kind: ev.kind,
+            summary: &ev.summary,
+            result: &ev.result,
+        },
+    );
 }
 
 fn emit_action(app: &AppHandle, ev: &ActionEvent) {
@@ -60,6 +117,9 @@ fn emit_action(app: &AppHandle, ev: &ActionEvent) {
         ev.id, ev.kind, ev.status, ev.summary, ev.result
     ));
     let _ = app.emit_to("main", "action", ev.clone());
+    if matches!(ev.status, "done" | "failed" | "denied") {
+        log_step(app, ev);
+    }
 }
 
 /// Start the MCP server and tell the engine where it is.
@@ -257,6 +317,44 @@ fn checked_call(
         Ok(a) => a,
         Err(e) => return mcp::ToolResult::error(e),
     };
+    // The same step again with the same result, or a short cycle: refuse
+    // it, and stop the request if the AI keeps on (`loops.rs`).
+    let print = crate::loops::call_print(name, args);
+    let verdict =
+        state
+            .loop_guard
+            .lock()
+            .unwrap()
+            .check(turn, print, matches!(action, Action::Wait { .. }));
+    let (why, stopped) = match verdict {
+        crate::loops::Verdict::Go => (None, false),
+        crate::loops::Verdict::Refuse(why) => (Some(why), false),
+        // Later tries in a stopped request are refused without a word.
+        crate::loops::Verdict::Halt { why, first: false } => return mcp::ToolResult::error(why),
+        crate::loops::Verdict::Halt { why, first: true } => (Some(why), true),
+    };
+    if let Some(why) = why {
+        // Shown in the notch (and logged) once, so the user knows why a step
+        // was not done.
+        let ev = ActionEvent {
+            id: state.action_ids.fetch_add(1, Ordering::SeqCst) + 1,
+            turn,
+            kind: action.kind(),
+            summary: action.summary(),
+            detail: String::new(),
+            status: "failed",
+            result: if stopped {
+                "Stopped: it kept trying the same thing. Ask another way, or do this step yourself."
+                    .into()
+            } else {
+                "Not done again: the last tries changed nothing.".into()
+            },
+            always: false,
+            asked: false,
+        };
+        emit_action(app, &ev);
+        return mcp::ToolResult::error(why);
+    }
     // A click is judged by what is under the pointer, so find that first.
     let point = match &mut action {
         Action::Click { target, label, .. }
@@ -332,6 +430,7 @@ fn checked_call(
         status: if ask { "ask" } else { "running" },
         result: String::new(),
         always: can_always,
+        asked: ask,
     };
     ensure_visible(app);
     if ask {
@@ -433,7 +532,7 @@ fn checked_call(
     if !state.engine.is_busy() {
         crate::working(app, false);
     }
-    match outcome {
+    let result = match outcome {
         Ok((result, note)) => {
             ev.status = "done";
             ev.result = note;
@@ -446,7 +545,15 @@ fn checked_call(
             emit_action(app, &ev);
             mcp::ToolResult::error(e)
         }
+    };
+    // Only steps that report the screen can show "nothing changed"; inside
+    // a plan the earlier steps just say "done".
+    if describe {
+        let text = serde_json::to_string(&result.content).unwrap_or_default();
+        let seen = crate::loops::result_print(&text, result.is_error);
+        state.loop_guard.lock().unwrap().record(turn, print, seen);
     }
+    result
 }
 
 /// Put keyboard focus where typing should go: never into the notch.
@@ -1381,7 +1488,11 @@ pub fn watch_schedules(app: AppHandle) {
         // Wait while the user is talking, an answer is coming, or live mode
         // is on; a one-off still runs afterwards, a repeating one within its
         // grace period.
-        if is_live(&app) || state.engine.is_busy() || state.talk.lock().unwrap().is_some() {
+        if is_live(&app)
+            || crate::is_hands_free(&app)
+            || state.engine.is_busy()
+            || state.talk.lock().unwrap().is_some()
+        {
             continue;
         }
         let now = platform::local_stamp();
