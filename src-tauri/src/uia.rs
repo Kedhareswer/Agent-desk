@@ -287,11 +287,14 @@ mod imp {
                 {
                     continue;
                 }
-                let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let name = e
+                    .CurrentName()
+                    .map(|b| b.display().to_string())
+                    .unwrap_or_default();
                 let value = if ct == 50004 {
                     e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                         .and_then(|v| v.CurrentValue())
-                        .map(|b| b.to_string())
+                        .map(|b| b.display().to_string())
                         .unwrap_or_default()
                 } else {
                     String::new()
@@ -335,7 +338,7 @@ mod imp {
                 }
                 let name = e
                     .CurrentName()
-                    .map(|s| s.to_string().to_lowercase())
+                    .map(|s| s.display().to_string().to_lowercase())
                     .unwrap_or_default();
                 let kind = e.CurrentControlType().map(|t| t.0).unwrap_or(0);
                 if kind == 50004
@@ -357,7 +360,7 @@ mod imp {
             let read = || {
                 value
                     .CurrentValue()
-                    .map(|v| v.to_string().replace("\r\n", "\n"))
+                    .map(|v| v.display().to_string().replace("\r\n", "\n"))
                     .map_err(|e| e.to_string())
             };
             if send {
@@ -415,7 +418,10 @@ mod imp {
         let uia = automation().ok()?;
         unsafe {
             let e = uia.ElementFromPoint(POINT { x, y }).ok()?;
-            let name = e.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            let name = e
+                .CurrentName()
+                .map(|b| b.display().to_string())
+                .unwrap_or_default();
             let kind = super::kind_name(e.CurrentControlType().ok()?.0).unwrap_or("area");
             // `press_at` may press a parent (an icon inside a Send button),
             // so a parent that sends, deletes or buys names the click.
@@ -428,7 +434,7 @@ mod imp {
                         };
                         let pname = parent
                             .CurrentName()
-                            .map(|b| b.to_string())
+                            .map(|b| b.display().to_string())
                             .unwrap_or_default();
                         if super::is_consequential_label(&pname) {
                             let pkind = parent

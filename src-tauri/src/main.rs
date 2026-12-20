@@ -397,7 +397,9 @@ fn webview_memory(_win: &WebviewWindow, _low: bool) {
                 ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
             };
-            use windows::core::Interface;
+            // webview2-com is built on its own windows-core, so its
+            // interfaces cast with that crate's trait, not ours.
+            use webview2_core::Interface;
             if let Ok(core) = view.controller().CoreWebView2() {
                 if let Ok(v19) = core.cast::<ICoreWebView2_19>() {
                     let _ = v19.SetMemoryUsageTargetLevel(if low {
