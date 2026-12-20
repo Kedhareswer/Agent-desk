@@ -10,6 +10,14 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Changed
+
+- Updated the Windows system library Agent Desk is built on (`windows`
+  0.101) and the QR code library used for phone pairing (`qrcode` 0.15),
+  plus the build and test tools. Nothing changes in how the app works.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
@@ -347,7 +355,8 @@ A full review of the app, the phone link and the release pipeline. Fixed:
 - Weekly dependency security audit and Dependabot updates.
 
 
-[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.2.0
 [0.1.7]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.7
