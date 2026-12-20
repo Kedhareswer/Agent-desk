@@ -10,6 +10,8 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
 ### Added
 
 - **It notices when it is going round in circles.** If the AI tries the same
@@ -345,7 +347,8 @@ A full review of the app, the phone link and the release pipeline. Fixed:
 - Weekly dependency security audit and Dependabot updates.
 
 
-[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.2.0
 [0.1.7]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.7
 [0.1.6]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.1.6
