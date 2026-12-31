@@ -10,6 +10,8 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
 - **Work independently.** Ask for something and Agent Desk finishes it
@@ -23,7 +25,6 @@ the release workflow uses that section as the GitHub Release notes.
 - **It can hold keys down**, several at once, so it can play simple games.
 - **It can talk back.** Settings → "When I talk to it, read the answer aloud".
   Hands-free ignores the microphone while it speaks.
-
 - **It talks to you beside its pointer.** A small caption says what it is
   doing in a few words, follows the pointer and lets the mouse through. Press
   **Reply** in it, tap Ctrl + Alt or just talk to say something in the middle
@@ -49,6 +50,8 @@ the release workflow uses that section as the GitHub Release notes.
   reported as failed.
 - Two steps sent at once no longer fail with "Another desktop action is in
   progress".
+- Updated two libraries (`zbus`, `zvariant`) with known security problems. The
+  Windows app does not use them.
 
 ## [0.3.1] - 2026-12-20
 
@@ -395,7 +398,8 @@ A full review of the app, the phone link and the release pipeline. Fixed:
 - Weekly dependency security audit and Dependabot updates.
 
 
-[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Kedhareswer/Agent-desk/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.4.0
 [0.3.1]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Kedhareswer/Agent-desk/releases/tag/v0.2.0
