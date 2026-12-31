@@ -22,7 +22,7 @@ const fake = () => {
     claude_path: "", codex_path: "", keep_warm_minutes: 5,
     voice_model: "base.en", dock_edge: "top", dock_along: 0.5, opacity: 0.92, edge_glow: true,
     live_shortcut: "Ctrl+Alt+L", hands_free_shortcut: "Ctrl+Alt+H", live_system_audio: true, auto_update: true,
-    actions_enabled: true, action_log: true, always_allow: ["press_keys"], commands: [], browser_profiles: { chrome: "projects" },
+    actions_enabled: true, independent: false, speak_answers: false, caption: true, action_log: true, always_allow: ["press_keys"], commands: [], browser_profiles: { chrome: "projects" },
     claude_config_dir: "", codex_home: "", setup_done: true,
     phone_link: true, phone_relay: "https://ntfy.sh", phone_page: "https://kedhareswer.github.io/Agent-desk/remote/",
   };
@@ -653,9 +653,9 @@ await snap("9-hands-free");
 let hfTurn = await page.evaluate(() => window.__fake.nextTurn());
 await emit("asked", { turn: hfTurn, text: "open my downloads folder", quiet: false });
 await emit("action", { id: 40, turn: hfTurn, kind: "open_path", summary: "Open Downloads", detail: "", status: "running", result: "", always: false });
-// What is said meanwhile waits for this answer, and the notch says so.
+// What is said meanwhile goes to the AI at work, and the notch shows it.
 await emit("hands-free-heard", "and sort it by date");
-assert.equal(await page.textContent("#top-line"), "Next: and sort it by date");
+assert.equal(await page.textContent("#top-line"), "You: and sort it by date");
 await emit("action", { id: 40, turn: hfTurn, kind: "open_path", summary: "Open Downloads", detail: "", status: "done", result: "", always: false });
 await emit("ai", { turn: hfTurn, kind: "delta", text: "Opened your Downloads folder." });
 await emit("ai", { turn: hfTurn, kind: "done", text: "" });
@@ -771,6 +771,8 @@ await page.click("#setup-next");
 assert.equal(await page.textContent("#setup-progress"), "Step 3 of 3");
 assert.match(await page.textContent('[data-setup-page="2"]'), /Share a screenshot with AI requests/);
 assert.equal(await page.textContent("#setup-done"), "Finish setup");
+assert.ok(!(await page.isChecked("#setup-independent")), "shows the setting as it is");
+await snap("14b-setup-actions");
 await page.click("#setup-back");
 assert.equal(await page.textContent("#setup-progress"), "Step 2 of 3");
 await page.click("#setup-next");
@@ -927,10 +929,40 @@ assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement
 // Pointer speed: a settings file from before it existed shows Normal.
 assert.equal(await page.inputValue('[name="pointer_speed"]'), "normal");
 await page.selectOption('[name="pointer_speed"]', "fast");
+// Working independently is the user's choice and is shown as it is.
+assert.ok(!(await page.isChecked('[name="independent"]')));
+await page.check('[name="independent"]');
+await page.check('[name="speak_answers"]');
+await page.locator("#actions-section").scrollIntoViewIfNeeded();
+await snap("13b-independent");
 await page.click('#settings button[type="submit"]');
 await page.waitForSelector("#settings", { state: "hidden" });
 const saved = (await calls("save_settings")).at(-1).settings;
 assert.equal(saved.pointer_speed, "fast");
+assert.equal(saved.independent, true);
+assert.equal(saved.speak_answers, true);
+// A spoken request is answered aloud, and hands-free is told meanwhile so it
+// does not hear the answer as a request. A typed one is not read out.
+await page.evaluate(() => {
+  window.__said = [];
+  speechSynthesis.speak = (u) => window.__said.push(u);
+  speechSynthesis.cancel = () => {};
+});
+const spokenTurn = await page.evaluate(() => window.__fake.nextTurn());
+await emit("asked", { turn: spokenTurn, text: "what day is it", quiet: false, scheduled: false });
+await emit("ai", { turn: spokenTurn, kind: "delta", text: "Wednesday." });
+await emit("ai", { turn: spokenTurn, kind: "done", text: "" });
+await page.waitForFunction(() => window.__said.length === 1);
+assert.deepEqual(await page.evaluate(() => window.__said.map((u) => u.text)), ["Wednesday."]);
+assert.deepEqual((await calls("speaking")).at(-1), { on: true });
+await page.evaluate(() => window.__said[0].onend());
+await page.waitForFunction(() => window.__fake.calls.filter((c) => c[0] === "speaking").at(-1)[1].on === false);
+const scheduledTurn = await page.evaluate(() => window.__fake.nextTurn());
+await emit("asked", { turn: scheduledTurn, text: "Scheduled: x", quiet: false, scheduled: true });
+await emit("ai", { turn: scheduledTurn, kind: "delta", text: "Done." });
+await emit("ai", { turn: scheduledTurn, kind: "done", text: "" });
+await page.waitForTimeout(200);
+assert.equal(await page.evaluate(() => window.__said.length), 1, "a schedule is not read out");
 assert.equal(saved.shortcut, "Ctrl+Shift+K");
 assert.equal(saved.live_shortcut, "Ctrl+Alt+L");
 assert.equal(saved.live_system_audio, true);

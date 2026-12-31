@@ -891,9 +891,6 @@ pub fn teams_draft(
         .desktop
         .try_lock()
         .map_err(|_| "A desktop action is in progress.")?;
-    let ours = crate::overlay(&app)
-        .map(|w| crate::own_hwnd(&w))
-        .unwrap_or(0);
     let guard = || -> Result<(), String> {
         if state.engine.current_turn() != turn
             || crate::is_live(&app)
@@ -911,7 +908,8 @@ pub fn teams_draft(
                     .into(),
             );
         }
-        if switched_away(platform::foreground().hwnd, window, ours) {
+        let front = platform::foreground().hwnd;
+        if !platform::is_own(front) && switched_away(front, window, 0) {
             return Err("You switched windows. Your draft is still here.".into());
         }
         Ok(())

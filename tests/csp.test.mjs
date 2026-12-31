@@ -47,6 +47,8 @@ await page.waitForFunction(() => window.__calls.includes("status"));
 assert.ok(await page.evaluate(() => window.__listening.includes("ai")), "the notch started and listens");
 await page.goto("http://agentdesk.test/glow.html");
 await page.waitForFunction(() => (window.__listening || []).includes("glow"));
+await page.goto("http://agentdesk.test/caption.html");
+await page.waitForFunction(() => (window.__listening || []).includes("caption") && window.__calls.includes("caption_view"));
 assert.deepEqual(violations, [], "nothing blocked by the policy");
 
 await browser.close();

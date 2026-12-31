@@ -56,7 +56,7 @@ impl Server {
 }
 
 /// Fail closed if the operating system cannot generate an authentication token.
-fn random_token() -> std::io::Result<String> {
+pub fn random_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
     #[cfg(windows)]
     {
@@ -76,11 +76,15 @@ fn random_token() -> std::io::Result<String> {
 /// At most this many connections are served at once; more are refused.
 const MAX_CONNECTIONS: usize = 16;
 
-pub fn start(tools: Value, handler: Handler) -> std::io::Result<Server> {
+/// The `tools/list` answer, made when it is asked for: what the tools say
+/// about asking the user depends on a setting.
+pub type Tools = Arc<dyn Fn() -> Value + Send + Sync>;
+
+pub fn start(tools: Tools, handler: Handler) -> std::io::Result<Server> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let token = random_token()?;
-    let (tools, secret) = (Arc::new(tools), token.clone());
+    let (tools, secret) = (tools, token.clone());
     let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -95,7 +99,7 @@ pub fn start(tools: Value, handler: Handler) -> std::io::Result<Server> {
             // A tool call can wait for the user, so each connection gets
             // its own thread.
             std::thread::spawn(move || {
-                serve(stream, &secret, &tools, &handler);
+                serve(stream, &secret, &tools(), &handler);
                 open.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -366,7 +370,7 @@ mod tests {
     fn strangers_never_get_their_body_read() {
         // A huge declared body from someone without the token is answered
         // 403 at once, without waiting for (or buffering) the body.
-        let server = start(json!([]), Arc::new(echo)).unwrap();
+        let server = start(Arc::new(|| json!([])), Arc::new(echo)).unwrap();
         let mut s = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
         write!(s, "POST /mcp HTTP/1.1\r\nContent-Length: 4000000\r\n\r\n").unwrap();
         let mut out = String::new();
@@ -457,7 +461,7 @@ mod tests {
 
     #[test]
     fn serves_over_http() {
-        let server = start(json!([]), Arc::new(echo)).unwrap();
+        let server = start(Arc::new(|| json!([])), Arc::new(echo)).unwrap();
         assert_eq!(server.token.len(), 32);
         assert_ne!(server.token, random_token().unwrap());
         let post = |auth: &str, body: &str| {
