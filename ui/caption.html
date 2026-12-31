@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Desk caption</title>
+<style>
+  /* What Agent Desk says while it works, beside its pointer. The window is
+     click-through except over the buttons; the app moves it. */
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+    padding: 6px; box-sizing: border-box;
+    font: 600 14.5px/1.38 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff;
+  }
+  body.up { justify-content: flex-end; }
+  body.left { align-items: flex-end; }
+  #pill {
+    max-width: 100%; box-sizing: border-box; padding: 9px 9px 9px 16px; border-radius: 20px;
+    background: rgba(0, 0, 0, 0.94); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 2px 5px rgba(0, 0, 0, 0.35);
+  }
+  #pill[hidden], [hidden] { display: none !important; }
+  #you {
+    margin: 0 8px 3px 0; font-weight: 400; font-size: 12.5px; color: #a6a6ab;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .row { display: flex; align-items: center; gap: 10px; }
+  #text { min-width: 0; overflow-wrap: anywhere; }
+  #dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
+  body[data-state="working"] #dot { animation: pulse 1.1s ease-in-out infinite alternate; }
+  body[data-state="asking"] #dot { background: #ffd58a; }
+  body[data-state="done"] #dot { background: #82ff9e; }
+  @keyframes pulse { to { opacity: 0.35; } }
+  @media (prefers-reduced-motion: reduce) { body #dot { animation: none !important; } }
+  .tools { display: flex; gap: 2px; flex: none; margin-left: auto; }
+  button {
+    display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; color: #b9b9be; cursor: pointer;
+  }
+  button:hover, button:focus-visible { background: rgba(255, 255, 255, 0.16); color: #fff; outline: none; }
+  svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #box { display: flex; align-items: center; gap: 6px; min-width: 300px; margin-top: 7px; }
+  #input {
+    flex: 1; min-width: 0; height: 30px; box-sizing: border-box; padding: 0 12px; border: 0; border-radius: 15px;
+    background: rgba(255, 255, 255, 0.14); color: #fff; font: inherit; font-weight: 400; font-size: 13.5px; outline: none;
+  }
+  #input:focus { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.5); }
+  #input::placeholder { color: #a6a6ab; }
+</style>
+</head>
+<body data-state="working">
+<div id="pill" hidden>
+  <div id="you" hidden></div>
+  <div class="row">
+    <span id="text" role="status"></span>
+    <span id="dot" aria-hidden="true"></span>
+    <span class="tools">
+      <button type="button" id="reply" aria-label="Reply" title="Reply"><svg viewBox="0 0 16 16"><path d="M6.5 3 2.5 7l4 4M2.5 7H9a4.5 4.5 0 0 1 4.5 4.5V13"/></svg></button>
+      <button type="button" id="stop" aria-label="Stop" title="Stop (or Esc twice)"><svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>
+    </span>
+  </div>
+  <form id="box" hidden>
+    <input id="input" type="text" maxlength="1000" autocomplete="off" spellcheck="false" aria-label="Your reply" placeholder="Reply, then Enter">
+    <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
+  </form>
+</div>
+<script src="caption.js"></script>
+</body>
+</html>

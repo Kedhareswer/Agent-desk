@@ -10,6 +10,46 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Work independently.** Ask for something and Agent Desk finishes it
+  without stopping for every step. It still asks before it pays, deletes,
+  throws away unsaved work, installs, runs a program, types into a console,
+  gives access to something, or sends anything after reading your files.
+  On for new installs. If you are updating, turn it on in Settings → Actions.
+- **It can draw.** Ask for a picture in Paint or on a whiteboard: it draws
+  circles, curves, lines and shapes in one go and fills them with colour.
+  Drawing and games need screenshots turned on in Settings.
+- **It can hold keys down**, several at once, so it can play simple games.
+- **It can talk back.** Settings → "When I talk to it, read the answer aloud".
+  Hands-free ignores the microphone while it speaks.
+
+- **It talks to you beside its pointer.** A small caption says what it is
+  doing in a few words, follows the pointer and lets the mouse through. Press
+  **Reply** in it, tap Ctrl + Alt or just talk to say something in the middle
+  of a task: it answers and carries on. Turn it off in Settings → Behaviour.
+
+### Changed
+
+- Answers are shorter: a sentence or two unless you ask for more.
+- What you say during a task (hold to talk, hands-free) now reaches it at the
+  next step instead of waiting for the task to end.
+- **Faster.** A fresh conversation no longer loads your Claude Code plugins
+  and hooks, which could take ten seconds. Up to 40 steps go to the computer
+  at once instead of 8, screens are read as soon as they settle, and opening
+  an app or page hands back what it shows. The pointer is quicker unless you
+  chose a speed yourself.
+- Pressing a key several times is one step.
+
+### Fixed
+
+- Clicking a listed button whose icon has no name (Paint's shapes, for
+  example) was refused as "no longer where it was".
+- Opening an app whose window has another name (Windows Terminal) was
+  reported as failed.
+- Two steps sent at once no longer fail with "Another desktop action is in
+  progress".
+
 ## [0.3.1] - 2026-12-20
 
 ### Changed

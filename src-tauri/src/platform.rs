@@ -43,9 +43,9 @@ mod imp {
         PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL,
-        VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+        VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -230,6 +230,8 @@ mod imp {
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
+                    // Games and web pages often read the physical key.
+                    wScan: unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) } as u16,
                     dwFlags: if up {
                         KEYEVENTF_KEYUP
                     } else {
@@ -320,6 +322,15 @@ mod imp {
         }
     }
 
+    /// One of Agent Desk's own windows (notch, caption, pointer...).
+    pub fn is_own(window: isize) -> bool {
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd(window), Some(&mut pid));
+        }
+        window != 0 && pid == std::process::id()
+    }
+
     /// Bring a window to the front, restoring it if minimised.
     pub fn focus_window(window: isize) {
         unsafe {
@@ -395,6 +406,82 @@ mod imp {
         Ok(())
     }
 
+    /// Arrows, Home/End, Page Up/Down, Insert and Delete are "extended"
+    /// keys; without the flag some apps read them as the number pad.
+    fn main_key(vk: u16, up: bool) -> INPUT {
+        let mut i = key(VIRTUAL_KEY(vk), up);
+        if matches!(vk, 0x21..=0x28 | 0x2D | 0x2E) {
+            unsafe { i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
+        }
+        i
+    }
+
+    /// Keys held down right now by `play_keys`. Dropping it lets go of all
+    /// of them, whatever happened in between.
+    struct Down(Vec<u16>);
+
+    impl Down {
+        fn set(&mut self, wanted: &[u16]) {
+            let mut inputs: Vec<INPUT> = Vec::new();
+            inputs.extend(
+                self.0
+                    .iter()
+                    .filter(|k| !wanted.contains(k))
+                    .map(|k| main_key(*k, true)),
+            );
+            inputs.extend(
+                wanted
+                    .iter()
+                    .filter(|k| !self.0.contains(k))
+                    .map(|k| main_key(*k, false)),
+            );
+            self.0 = wanted.to_vec();
+            if !inputs.is_empty() {
+                unsafe {
+                    SendInput(&inputs, size_of::<INPUT>() as i32);
+                }
+            }
+        }
+    }
+
+    impl Drop for Down {
+        fn drop(&mut self) {
+            self.set(&[]);
+        }
+    }
+
+    /// Hold groups of keys, one after another. Stops, with every key let
+    /// go, as soon as `valid` says no (Stop, or another window in front).
+    pub fn play_keys(
+        steps: &[crate::actions::Held],
+        valid: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        unsafe {
+            SendInput(&release_modifiers(), size_of::<INPUT>() as i32);
+        }
+        let mut down = Down(Vec::new());
+        for step in steps {
+            let until = std::time::Instant::now() + Duration::from_millis(step.ms);
+            if !valid() {
+                return Err("Stopped: the window in front changed or the user stopped it.".into());
+            }
+            down.set(&step.keys);
+            loop {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                sleep(left.min(Duration::from_millis(25)));
+                if !valid() {
+                    return Err(
+                        "Stopped: the window in front changed or the user stopped it.".into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Press a chord such as Ctrl+T in the window in front.
     pub fn press_keys(keys: &crate::actions::Keys) {
         let mods: Vec<VIRTUAL_KEY> = [
@@ -407,22 +494,17 @@ mod imp {
         .filter(|(on, _)| *on)
         .map(|(_, k)| k)
         .collect();
-        // Arrows, Home/End, Page Up/Down, Insert and Delete are "extended"
-        // keys; without the flag some apps read them as the number pad.
-        let extended = matches!(keys.vk, 0x21..=0x28 | 0x2D | 0x2E);
-        let main = |up: bool| {
-            let mut i = key(VIRTUAL_KEY(keys.vk), up);
-            if extended {
-                unsafe { i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
-            }
-            i
-        };
+        let main = |up: bool| main_key(keys.vk, up);
         let mut inputs = release_modifiers();
         inputs.extend(mods.iter().map(|&k| key(k, false)));
-        inputs.extend([main(false), main(true)]);
-        inputs.extend(mods.iter().rev().map(|&k| key(k, true)));
+        inputs.push(main(false));
+        let mut after = vec![main(true)];
+        after.extend(mods.iter().rev().map(|&k| key(k, true)));
         unsafe {
             SendInput(&inputs, size_of::<INPUT>() as i32);
+            // Long enough for an app that looks at the keys once a frame.
+            sleep(Duration::from_millis(25));
+            SendInput(&after, size_of::<INPUT>() as i32);
         }
     }
 
@@ -476,10 +558,16 @@ mod imp {
     pub fn root_window_at(_x: i32, _y: i32) -> isize {
         0
     }
+    pub fn is_own(_window: isize) -> bool {
+        false
+    }
     pub fn type_text(_: &str, _: bool, _: impl Fn() -> bool) -> Result<(), String> {
         Err("Typing requires Windows.".into())
     }
     pub fn press_keys(_keys: &crate::actions::Keys) {}
+    pub fn play_keys(_: &[crate::actions::Held], _: impl Fn() -> bool) -> Result<(), String> {
+        Err("Playing keys requires Windows.".into())
+    }
     pub fn capture_monitor(_window: isize) -> Option<RawImage> {
         None
     }

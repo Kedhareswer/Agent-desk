@@ -40,6 +40,10 @@ struct PhoneTask {
     /// Questions that phone may answer.
     asks: Vec<u64>,
     answer: String,
+    /// Where the words since the last step begin, and whether they are only
+    /// a few said along with it, which the next words replace.
+    mark: usize,
+    passing: bool,
 }
 
 impl Phone {
@@ -312,6 +316,8 @@ fn run_task(app: &AppHandle, device: &str, text: &str) {
         turn: expected,
         asks: Vec::new(),
         answer: String::new(),
+        mark: 0,
+        passing: false,
     });
     tell(app, device, json!({"t": "started", "text": text}));
     let saved: Vec<String> = {
@@ -372,6 +378,10 @@ pub fn install(app: &AppHandle) {
                     if !task.answer.is_empty() && kind == "local" {
                         task.answer.push('\n');
                     }
+                    if std::mem::take(&mut task.passing) {
+                        let mark = task.mark;
+                        task.answer.truncate(mark);
+                    }
                     task.answer.push_str(text);
                     None
                 }
@@ -411,6 +421,13 @@ pub fn install(app: &AppHandle) {
             let Some(task) = slot.as_mut().filter(|t| t.turn == turn) else {
                 return;
             };
+            let said = task.answer[task.mark..].trim();
+            if !task.passing && !said.is_empty() {
+                task.passing = said.chars().count() <= 120 && !said.contains('\n');
+                if !task.passing {
+                    task.mark = task.answer.len();
+                }
+            }
             if v.get("status").and_then(Value::as_str) == Some("ask") {
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
                     task.asks.push(id);

@@ -48,6 +48,16 @@ pub struct Settings {
     /// Let the AI act on the computer (open apps and pages, type, press
     /// keys, run saved commands, schedule tasks). Never in live mode.
     pub actions_enabled: bool,
+    /// Finish tasks without asking, except before what cannot be undone
+    /// (`Action::asks_when_independent`). On for a new install. A settings
+    /// file from before this existed keeps asking until the user turns it on.
+    #[serde(default)]
+    pub independent: bool,
+    /// Read the answer to a spoken request aloud.
+    #[serde(default)]
+    pub speak_answers: bool,
+    /// Show what the AI says while it works beside its pointer.
+    pub caption: bool,
     /// Keep a record of every desktop step on this computer
     /// (`<config>/action-log.txt`).
     pub action_log: bool,
@@ -112,6 +122,9 @@ impl Default for Settings {
             live_system_audio: true,
             auto_update: true,
             actions_enabled: false,
+            independent: true,
+            speak_answers: false,
+            caption: true,
             action_log: true,
             always_allow: Vec::new(),
             commands: Vec::new(),
@@ -123,7 +136,7 @@ impl Default for Settings {
             claude_config_dir: String::new(),
             codex_home: String::new(),
             setup_done: false,
-            pointer_speed: "normal".into(),
+            pointer_speed: "fast".into(),
         }
     }
 }
@@ -159,7 +172,12 @@ mod tests {
         assert!(!old.actions_enabled && !old.include_screen);
         assert!(old.always_allow.is_empty() && old.commands.is_empty() && old.sequences.is_empty());
         assert!(old.browser_profiles.is_empty());
-        assert_eq!(old.pointer_speed, "normal");
+        assert_eq!(old.pointer_speed, "fast");
+        assert!(!old.independent, "an update never takes confirmations away");
+        assert!(
+            Settings::default().independent,
+            "a new install works on its own"
+        );
         let mut s = Settings::default();
         s.always_allow.push("press_keys".into());
         assert!(s.always_allows("press_keys"));

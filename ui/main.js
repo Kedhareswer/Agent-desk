@@ -34,7 +34,7 @@ const STATES = {
 };
 const MODELS = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
 const TEXT_FIELDS = ["wake_mode", "shortcut", "live_shortcut", "hands_free_shortcut", "provider", "claude_model", "codex_model", "claude_path", "codex_path", "voice_model", "dock_edge", "phone_relay", "phone_page", "pointer_speed"];
-const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "action_log", "phone_link"];
+const TOGGLES = ["include_screen", "hide_from_capture", "hide_on_blur", "autostart", "edge_glow", "live_system_audio", "auto_update", "actions_enabled", "independent", "speak_answers", "caption", "action_log", "phone_link"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HISTORY_KEY = "agent-desk.history";
 const HISTORY_MAX = 40;
@@ -334,12 +334,15 @@ function beginTurn(shown, quiet = false) {
   userNode.classList.add("current");
   state.answer = "";
   state.segment = "";
+  state.mark = 0; // where the words since the last step begin
+  state.passing = false;
   state.asking = 0;
   state.choice = false;
   state.step = null;
   state.steps = 0;
   state.privateTurn = false;
   state.question = shown;
+  state.spoken = false;
   setPinned(false);
   stopSpeaking();
   state.answerNode = addMessage("ai", "");
@@ -398,6 +401,11 @@ function onAction(p) {
   if (fresh) {
     state.steps += 1;
     state.answerNode?.classList.remove("streaming"); // no typing cursor while a step runs
+    // A few words said along with a step ("Now the colours") are only for
+    // now: the next words replace them, so the answer is not a list of them.
+    const said = state.answer.slice(state.mark).trim();
+    state.passing = !!said && said.length <= 120 && !said.includes("\n");
+    if (!state.passing) state.mark = state.answer.length;
     // Text after a step starts a new paragraph of the same answer.
     if (state.segment.trim() && !/\n\n$/.test(state.segment)) state.segment += "\n\n";
   }
@@ -645,6 +653,11 @@ function onAiEvent(payload) {
     showNotice(payload.text);
   } else if (payload.kind === "delta" || payload.kind === "local") {
     state.localResult = payload.kind === "local";
+    if (state.passing) {
+      state.passing = false;
+      state.answer = state.answer.slice(0, state.mark);
+      state.segment = state.answer;
+    }
     state.answer += payload.text;
     state.segment += payload.text;
     if (state.quiet) {
@@ -684,6 +697,13 @@ function onAiEvent(payload) {
     refreshPanel();
     showCtrlHint();
     morph(); // fit the window exactly now that it has stopped growing
+    if (state.spoken && state.settings.speak_answers && !state.live && state.segment.trim()) {
+      // The answer is drawn on the next frame, and what is drawn is read.
+      const turn = state.turn;
+      setTimeout(() => {
+        if (state.turn === turn && !state.busy && !state.speaking) toggleSpeaking();
+      }, 80);
+    }
     if (state.phase === "done") scheduleTuck();
   } else if (payload.kind === "error" || payload.kind === "uncertain") {
     fail(payload.text, payload.kind !== "uncertain");
@@ -790,8 +810,23 @@ el.speak.hidden = !canSpeak;
 function answerText() {
   return [...el.thread.querySelectorAll(".msg.ai")].map((n) => n.textContent.trim()).filter(Boolean).join("\n\n");
 }
+// Hands-free must not hear the answer as a request, so the app is told while
+// it is read, and for a moment after (the room still rings).
+let toldSpeaking = false;
+let quietTimer = 0;
+function tellSpeaking(on) {
+  clearTimeout(quietTimer);
+  if (on === toldSpeaking) return;
+  const tell = () => {
+    toldSpeaking = on;
+    invoke("speaking", { on }).catch(() => {});
+  };
+  if (on) tell();
+  else quietTimer = setTimeout(tell, 500);
+}
 function stopSpeaking() {
   if (!canSpeak) return;
+  tellSpeaking(false);
   state.speaking = false;
   speechSynthesis.cancel();
   el.speak.setAttribute("aria-pressed", "false");
@@ -819,6 +854,7 @@ function toggleSpeaking() {
   el.speak.setAttribute("aria-pressed", "true");
   el.speak.querySelector("span").textContent = "Stop";
   speechSynthesis.cancel();
+  tellSpeaking(true);
   speechSynthesis.speak(say);
 }
 
@@ -1043,7 +1079,7 @@ async function openSettings() {
   if (!f.pointer_speed.value) f.pointer_speed.value = "normal";
   f.opacity.value = s.opacity;
   showOpacity();
-  for (const name of TOGGLES) f[name].checked = s[name];
+  for (const name of TOGGLES) f[name].checked = Boolean(s[name]);
   state.draft = { allow: [...(s.always_allow || [])], commands: (s.commands || []).map((c) => ({ ...c })), profiles: { ...(s.browser_profiles || {}) }, sequences: (s.sequences || []).map((seq) => ({ ...seq, inputs: { ...(seq.inputs || {}) } })) };
   renderAllowed();
   renderProfiles();
@@ -1172,6 +1208,7 @@ async function openSetup() {
   setup.page = 0;
   $("setup-provider").value = s.provider;
   $("setup-actions").checked = s.actions_enabled;
+  $("setup-independent").checked = Boolean(s.independent);
   $("setup-screen").checked = s.include_screen;
   $("setup-autostart").checked = s.autostart;
   $("setup-msg").hidden = true;
@@ -1351,6 +1388,7 @@ async function finishSetup(save) {
     }
     next.voice_model = setup.voicePick || next.voice_model;
     next.actions_enabled = $("setup-actions").checked;
+    next.independent = $("setup-independent").checked;
     next.include_screen = $("setup-screen").checked;
     next.autostart = $("setup-autostart").checked;
   }
@@ -1380,7 +1418,7 @@ function describeAllow(key) {
 function renderAllowed() {
   const box = $("allowed-list");
   box.innerHTML = "";
-  if (!state.draft.allow.length) return void (box.textContent = "Nothing yet. Every risky step asks first.");
+  if (!state.draft.allow.length) return void (box.textContent = state.settings.independent ? "Nothing yet." : "Nothing yet. Every risky step asks first.");
   state.draft.allow.forEach((key, i) => {
     const chip = document.createElement("span");
     chip.className = "chip";
@@ -1977,6 +2015,7 @@ listen("asked", ({ payload }) => {
     showNotice("");
   }
   beginTurn(payload.text, payload.quiet);
+  state.spoken = !payload.quiet && !payload.scheduled; // said, not typed
   adoptTurn(payload.turn);
 });
 
@@ -2014,9 +2053,9 @@ listen("hands-free", ({ payload }) => {
     else rest(contextLine());
   }
 });
-// A sentence was heard; it goes as a request once the current one is done.
+// A sentence was heard; the AI at work gets it with its next step.
 listen("hands-free-heard", ({ payload }) => {
-  if (state.handsFree && state.busy) el.topLine.textContent = `Next: ${payload}`;
+  if (state.handsFree && state.busy) el.topLine.textContent = `You: ${payload}`;
 });
 // Show the latest thing heard, so it is clear the app is following along.
 listen("live-heard", ({ payload }) => {

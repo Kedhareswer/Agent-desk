@@ -76,6 +76,24 @@
         "contentProtected": true,
         "focus": false,
         "focusable": false
+      },
+      {
+        "label": "caption",
+        "create": false,
+        "title": "Agent Desk caption",
+        "url": "caption.html",
+        "width": 380,
+        "height": 168,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": false,
+        "shadow": false,
+        "contentProtected": true,
+        "focus": false,
+        "focusable": false
       }
     ],
     "security": {
