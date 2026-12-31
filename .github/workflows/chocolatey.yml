@@ -1,0 +1,36 @@
+name: Publish to Chocolatey
+
+# Publishes a release that is already out, for example the first one, or one
+# whose push failed. New releases are pushed by release.yml.
+# Needs the secret CHOCOLATEY_API_KEY (see packaging/README.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version without the v, e.g. 0.4.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Pack and push
+        run: |
+          if (-not $env:CHOCOLATEY_API_KEY) { throw "The secret CHOCOLATEY_API_KEY is not set." }
+          gh release download "v$env:VERSION" --dir dist --pattern "Agent-Desk_*"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/packaging.mjs $env:VERSION dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cd dist/packaging/chocolatey
+          choco pack agent-desk.nuspec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco push (Get-ChildItem *.nupkg).Name --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY

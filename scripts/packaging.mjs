@@ -70,7 +70,7 @@ export function scoop({ version, repo, portableHash }) {
 }
 
 function wingetManifests({ version, repo, setupHash, notesUrl }) {
-  const schema = "1.9.0";
+  const schema = "1.28.0";
   const head = (type) =>
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.${schema}.schema.json\n`;
   const common = `PackageIdentifier: ${ID.winget}\nPackageVersion: ${version}\n`;
@@ -86,6 +86,7 @@ InstallModes:
   - interactive
   - silent
 UpgradeBehavior: install
+ProductCode: ${ID.name}
 ReleaseDate: ${new Date().toISOString().slice(0, 10)}
 Installers:
   - Architecture: x64

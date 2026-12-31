@@ -27,29 +27,43 @@ model live in the user's app data folder, so updates keep them.
 
 ## winget (one-time setup)
 
-1. Run a release. Download the `release` artifact from the run and take
-   `packaging/winget/` from it.
-2. Submit those three files by hand once, as a pull request to
+1. The first version has to be submitted by hand: the three files in
+   `packaging/winget/` of the `release` artifact, as a pull request to
    [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) under
-   `manifests/k/Kedhareswer/AgentDesk/<version>/`
-   (or use `wingetcreate submit packaging/winget`).
-3. After it is merged, create a classic personal access token with the
-   `public_repo` scope, fork `microsoft/winget-pkgs` to that account, and add:
-   - repository secret `WINGET_TOKEN` = the token
-   - repository variable `PUBLISH_WINGET` = `true`
+   `manifests/k/Kedhareswer/AgentDesk/<version>/`. Done for 0.4.0:
+   [microsoft/winget-pkgs#523242](https://github.com/microsoft/winget-pkgs/pull/523242).
+   Microsoft's contributor agreement has to be accepted there once.
+2. After it is merged, create a classic personal access token with the
+   `public_repo` scope and add it, then switch publishing on (the fork
+   `Kedhareswer/winget-pkgs` that it uses already exists):
+
+   ```bash
+   gh secret set WINGET_TOKEN
+   gh variable set PUBLISH_WINGET --body true
+   ```
 
 From then on each release opens the winget pull request itself. Users
 install with `winget install Kedhareswer.AgentDesk`.
+
+To test a manifest, use a machine you can throw away: `winget install
+--manifest` waits for a click on SmartScreen's warning, because the
+installer is not code signed.
 
 ## Chocolatey (one-time setup)
 
 1. Create an account on [chocolatey.org](https://community.chocolatey.org/)
    and copy your API key.
-2. Add repository secret `CHOCOLATEY_API_KEY` and repository variable
-   `PUBLISH_CHOCOLATEY` = `true`.
+2. Add it and switch publishing on:
 
-Each release then packs and pushes `agent-desk`. New packages go through
-Chocolatey's moderation, which can take a few days. Users install with
+   ```bash
+   gh secret set CHOCOLATEY_API_KEY
+   gh variable set PUBLISH_CHOCOLATEY --body true
+   ```
+
+3. Publish the current release: `gh workflow run chocolatey.yml -f version=0.4.0`
+
+Each later release then packs and pushes `agent-desk` itself. New packages go
+through Chocolatey's moderation, which can take a few days. Users install with
 `choco install agent-desk`.
 
 ## In-app updates (one-time setup)
