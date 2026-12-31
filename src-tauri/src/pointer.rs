@@ -55,8 +55,13 @@ pub fn glide(app: &AppHandle, x: i32, y: i32) {
             .pointer_speed,
     );
     let steps = path(from, to, pace);
+    // What it says goes along beside it.
+    let caption = crate::caption::follow(app, to);
     for (px, py) in steps {
         let _ = win.set_position(PhysicalPosition::new(px, py));
+        if let Some(caption) = &caption {
+            caption.at((px, py));
+        }
         std::thread::sleep(Duration::from_millis(12));
     }
 }
@@ -78,7 +83,7 @@ pub fn hide_soon(app: &AppHandle) {
 
 /// Most requests need no pointer and no highlight, so their webviews are
 /// made the first time they are used.
-fn window(app: &AppHandle, label: &str) -> Option<tauri::WebviewWindow> {
+pub fn window(app: &AppHandle, label: &str) -> Option<tauri::WebviewWindow> {
     app.get_webview_window(label).or_else(|| {
         let config = app.config().app.windows.iter().find(|w| w.label == label)?;
         let protected = app

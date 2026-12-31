@@ -111,7 +111,7 @@
               <h3>What Agent Desk can do</h3>
               <ul class="guide">
                 <li><b>Ask:</b> hold <kbd>Ctrl</kbd> + <kbd>Alt</kbd> and speak, or tap the keys to type. Answers can be copied or pasted with <kbd>Ctrl</kbd> + <kbd>Enter</kbd>.</li>
-                <li><b>Act:</b> ask it to open an app, find information, or draft text in another app. You see each step. It asks before sending, deleting, buying, or other consequential actions.</li>
+                <li><b>Act:</b> ask it to open an app, find information, or draft text in another app. You see each step. Working independently, it finishes the job and asks only before paying, deleting, installing, or using a console. Otherwise it asks before anything consequential.</li>
                 <li><b>Live mode:</b> <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> follows a call. It can hear computer audio and other people; tell them and get consent where required.</li>
                 <li><b>Schedules:</b> schedule a reminder or task. They run while Agent Desk is open; turn on start with Windows if you want schedules after a restart.</li>
                 <li>Your request is sent to the selected AI provider. The current screen is included only if you enable screenshots. Settings and saved history stay on this computer.</li>
@@ -120,7 +120,8 @@
 
             <section class="wide">
               <h3>Choose what it can access</h3>
-              <label class="switch"><input type="checkbox" id="setup-actions"><span>Allow computer actions <small>Open apps, read visible controls, click and type. Confirmations still apply to sensitive actions. Change this any time in Settings.</small></span></label>
+              <label class="switch"><input type="checkbox" id="setup-actions"><span>Allow computer actions <small>Open apps, read visible controls, click, type and draw. Change this any time in Settings.</small></span></label>
+              <label class="switch"><input type="checkbox" id="setup-independent"><span>Work independently <small>It finishes tasks without asking, including sending a message you asked for. It still asks before paying, deleting, installing, using a console, or sending something after reading your files. Turn this off to be asked before every consequential step.</small></span></label>
               <label class="switch"><input type="checkbox" id="setup-screen"><span>Share a screenshot with AI requests <small>The current screen is sent to your selected AI provider for context. Turn this off to keep screen images out of requests.</small></span></label>
               <label class="switch"><input type="checkbox" id="setup-autostart"><span>Start Agent Desk with Windows <small>Keeps schedules available after sign-in.</small></span></label>
             </section>
@@ -218,6 +219,8 @@
             <section>
               <h3>Behaviour</h3>
               <label class="switch"><input type="checkbox" name="edge_glow"><span>Glow around the screen while listening</span></label>
+              <label class="switch"><input type="checkbox" name="speak_answers"><span>When I talk to it, read the answer aloud</span></label>
+              <label class="switch"><input type="checkbox" name="caption"><span>Show what it says beside its pointer, with a reply button</span></label>
               <label class="switch"><input type="checkbox" name="live_system_audio"><span>In live mode, also hear the computer's audio</span></label>
               <label class="switch"><input type="checkbox" name="include_screen"><span>Send a screenshot with each new question</span></label>
               <label class="switch"><input type="checkbox" name="hide_from_capture"><span>Hide from screen sharing</span></label>
@@ -228,14 +231,16 @@
             <section class="wide" id="actions-section">
               <h3>Actions</h3>
               <label class="switch"><input type="checkbox" name="actions_enabled"><span>Let Agent Desk act on this computer: open apps and pages, switch windows, type and press keys</span></label>
-              <small>Each step shows in the notch. Anything that sends, deletes, buys or runs a command waits for your OK. Never in live mode.</small>
+              <small>Each step shows in the notch. Never in live mode. Press Esc twice to stop it.</small>
+              <label class="switch"><input type="checkbox" name="independent"><span>Work independently: finish tasks without asking me</span></label>
+              <small>On: it asks only before paying, deleting, installing, running a program, using a console, or sending something after reading your files. Off: anything that sends, deletes, buys, draws or runs a command waits for your OK.</small>
               <label class="switch"><input type="checkbox" name="action_log"><span>Keep a log of every step on this computer</span></label>
               <div><button type="button" id="open-log" class="small">Open log</button> <small id="log-msg"></small></div>
               <div class="sub">Always allowed</div>
               <div id="allowed-list" class="chips"></div>
               <div class="sub">Browser profiles <small>Chosen once, then used without asking.</small></div>
               <div id="profiles-list" class="chips"></div>
-              <div class="sub">Saved commands <small>The AI can run only these, by name, after you allow it.</small></div>
+              <div class="sub">Saved commands <small>The AI can run only these, by name. Working independently, it runs them without asking.</small></div>
               <div id="commands-list"></div>
               <div><button type="button" id="add-command" class="small">Add command</button></div>
               <div class="sub">Saved steps <small>Run again with the app, person, and text filled in here. They are looked up each time, not remembered as a window.</small></div>

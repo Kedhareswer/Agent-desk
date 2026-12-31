@@ -222,7 +222,7 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation, IUIAutomationInvokePattern,
+        CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
         IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
         TreeScope_Descendants, UIA_InvokePatternId, UIA_SelectionItemPatternId,
         UIA_TogglePatternId, UIA_ValuePatternId,
@@ -231,13 +231,15 @@ mod imp {
         SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL,
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
+        MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VK_CONTROL,
         VK_LBUTTON, VK_RBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetWindowRect, SetCursorPos,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SetCursorPos,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
     /// UI Automation, cursor positions and screenshots all in physical
@@ -412,6 +414,47 @@ mod imp {
         }
     }
 
+    /// The nearest control around `e` that has a name.
+    unsafe fn named_parent(
+        uia: &IUIAutomation,
+        e: &IUIAutomationElement,
+    ) -> Option<(String, &'static str)> {
+        let walker = uia.ControlViewWalker().ok()?;
+        let mut cur = e.clone();
+        for _ in 0..3 {
+            cur = walker.GetParentElement(&cur).ok()?;
+            let kind = super::kind_name(cur.CurrentControlType().ok()?.0);
+            let name = cur.CurrentName().ok()?.display().to_string();
+            if let (Some(kind), false) = (kind, name.trim().is_empty()) {
+                return Some((name, kind));
+            }
+        }
+        None
+    }
+
+    /// Whether the point lies on a control with this name and kind, counting
+    /// the controls around what is directly under it: a list entry with a
+    /// button of its own inside is listed twice, at the same place.
+    pub fn is_part_of(x: i32, y: i32, name: &str, kind: &str) -> bool {
+        physical_pixels();
+        let find = || unsafe {
+            let uia = automation().ok()?;
+            let walker = uia.ControlViewWalker().ok()?;
+            let mut cur = uia.ElementFromPoint(POINT { x, y }).ok()?;
+            for _ in 0..4 {
+                let here = cur.CurrentName().ok()?.display().to_string();
+                if here.to_lowercase() == name.to_lowercase()
+                    && super::kind_name(cur.CurrentControlType().ok()?.0) == Some(kind)
+                {
+                    return Some(());
+                }
+                cur = walker.GetParentElement(&cur).ok()?;
+            }
+            None
+        };
+        find().is_some()
+    }
+
     /// The name and kind of whatever is under a screen point.
     pub fn element_at(x: i32, y: i32) -> Option<(String, &'static str)> {
         physical_pixels();
@@ -423,9 +466,19 @@ mod imp {
                 .map(|b| b.display().to_string())
                 .unwrap_or_default();
             let kind = super::kind_name(e.CurrentControlType().ok()?.0).unwrap_or("area");
+            // An unnamed picture inside a button: the button is what the
+            // click is about (Paint's shapes, most icon buttons).
+            let (name, kind) = if name.trim().is_empty() {
+                named_parent(&uia, &e).unwrap_or((name, kind))
+            } else {
+                (name, kind)
+            };
             // `press_at` may press a parent (an icon inside a Send button),
             // so a parent that sends, deletes or buys names the click.
-            if !super::is_consequential_label(&name) {
+            let decides = |label: &str| {
+                super::is_consequential_label(label) || crate::actions::is_irreversible_label(label)
+            };
+            if !decides(&name) {
                 if let Ok(walker) = uia.ControlViewWalker() {
                     let mut cur = e.clone();
                     for _ in 0..2 {
@@ -436,7 +489,7 @@ mod imp {
                             .CurrentName()
                             .map(|b| b.display().to_string())
                             .unwrap_or_default();
-                        if super::is_consequential_label(&pname) {
+                        if decides(&pname) {
                             let pkind = parent
                                 .CurrentControlType()
                                 .ok()
@@ -569,6 +622,7 @@ mod imp {
     /// where it was. It is away for well under a tenth of a second.
     pub fn at_point(x: i32, y: i32, act: impl FnOnce()) {
         physical_pixels();
+        let _hands = crate::caption::Hands::new();
         unsafe {
             let mut home = POINT::default();
             let _ = GetCursorPos(&mut home);
@@ -601,6 +655,7 @@ mod imp {
     /// is always released, whatever happens in between.
     pub fn drag(from: (i32, i32), to: (i32, i32)) {
         physical_pixels();
+        let _hands = crate::caption::Hands::new();
         // Apps start a drag only once they see the mouse really move, so
         // each position is followed by a (zero) move event.
         let nudge = || unsafe {
@@ -626,6 +681,114 @@ mod imp {
             SendInput(&[mouse(MOUSEEVENTF_LEFTUP, 0)], size_of::<INPUT>() as i32);
             sleep(Duration::from_millis(35));
             let _ = SetCursorPos(home.x, home.y);
+        }
+    }
+
+    /// Draw strokes with the real cursor, each one press of the left button,
+    /// then put the user's cursor back. Checks `valid` all the way, and the
+    /// button is let go whatever happens.
+    pub fn draw(strokes: &[Vec<(i32, i32)>], valid: impl Fn() -> bool) -> Result<(), String> {
+        struct Finish {
+            home: POINT,
+            pressed: bool,
+        }
+        impl Finish {
+            fn release(&mut self) {
+                if std::mem::take(&mut self.pressed) {
+                    unsafe {
+                        SendInput(&[mouse(MOUSEEVENTF_LEFTUP, 0)], size_of::<INPUT>() as i32);
+                    }
+                }
+            }
+        }
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                self.release();
+                sleep(Duration::from_millis(20));
+                unsafe {
+                    let _ = SetCursorPos(self.home.x, self.home.y);
+                }
+            }
+        }
+        physical_pixels();
+        let _hands = crate::caption::Hands::new();
+        // Real movement events at screen positions, which the app gets every
+        // one of. Moving with SetCursorPos lets Windows merge them: Paint
+        // then saw only where a stroke began and ended.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+            )
+        };
+        let part = |at: i32, start: i32, size: i32| {
+            // Rounded up, because Windows rounds down on the way back.
+            ((i64::from(at - start) * 65536 + i64::from(size) - 1) / i64::from(size)) as i32
+        };
+        let go = |(x, y): (i32, i32)| {
+            let mut input = mouse(
+                MOUSEEVENTF_MOVE
+                    | MOUSEEVENTF_ABSOLUTE
+                    | MOUSEEVENTF_VIRTUALDESK
+                    | MOUSEEVENTF_MOVE_NOCOALESCE,
+                0,
+            );
+            unsafe {
+                input.Anonymous.mi.dx = part(x, left, width);
+                input.Anonymous.mi.dy = part(y, top, height);
+                SendInput(&[input], size_of::<INPUT>() as i32);
+            }
+        };
+        let mut finish = Finish {
+            home: POINT::default(),
+            pressed: false,
+        };
+        unsafe {
+            let _ = GetCursorPos(&mut finish.home);
+        }
+        const STOPPED: &str = "Stopped before the drawing was finished.";
+        for stroke in strokes {
+            let Some(&first) = stroke.first() else {
+                continue;
+            };
+            if !valid() {
+                return Err(STOPPED.into());
+            }
+            go(first);
+            sleep(Duration::from_millis(12));
+            unsafe {
+                SendInput(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)], size_of::<INPUT>() as i32);
+            }
+            finish.pressed = true;
+            sleep(Duration::from_millis(12));
+            for pair in stroke.windows(2) {
+                if !valid() {
+                    return Err(STOPPED.into());
+                }
+                for p in crate::draw::between(pair[0], pair[1], 10.0) {
+                    go(p);
+                    sleep(Duration::from_millis(2));
+                }
+            }
+            sleep(Duration::from_millis(12));
+            finish.release();
+            sleep(Duration::from_millis(12));
+        }
+        Ok(())
+    }
+
+    /// The name of the control with the keyboard focus.
+    pub fn focused_name() -> String {
+        let Ok(uia) = automation() else {
+            return String::new();
+        };
+        unsafe {
+            uia.GetFocusedElement()
+                .and_then(|e| e.CurrentName())
+                .map(|n| n.display().to_string())
+                .unwrap_or_default()
         }
     }
 
@@ -765,6 +928,9 @@ mod imp {
     pub fn element_at(_x: i32, _y: i32) -> Option<(String, &'static str)> {
         None
     }
+    pub fn is_part_of(_x: i32, _y: i32, _name: &str, _kind: &str) -> bool {
+        false
+    }
     pub fn rect_at(_x: i32, _y: i32) -> Option<(i32, i32, i32, i32)> {
         None
     }
@@ -791,6 +957,12 @@ mod imp {
     }
     pub fn click(_right: bool, _double: bool) {}
     pub fn drag(_from: (i32, i32), _to: (i32, i32)) {}
+    pub fn draw(_: &[Vec<(i32, i32)>], _: impl Fn() -> bool) -> Result<(), String> {
+        Err("Drawing requires Windows.".into())
+    }
+    pub fn focused_name() -> String {
+        String::new()
+    }
     pub fn scroll(_lines: i32, _horizontal: bool) {}
     pub fn pdf_pages(_path: &str, _max_pages: u32) -> Result<(u32, Vec<Vec<u8>>), String> {
         Err("Reading PDFs works on Windows only.".into())
@@ -805,6 +977,56 @@ pub use imp::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By hand, with Paint in front: what the list says is there, and what
+    /// is found under the same point.
+    #[test]
+    #[ignore]
+    fn live_element_check() {
+        let hwnd = crate::platform::list_windows()
+            .into_iter()
+            .find(|w| w.1.contains("Paint"))
+            .expect("Paint")
+            .0;
+        crate::platform::focus_window(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for e in list_elements(hwnd, "", 80).unwrap() {
+            let under = element_at(e.x, e.y);
+            if under.as_ref() != Some(&(e.name.clone(), e.kind))
+                && !is_part_of(e.x, e.y, &e.name, e.kind)
+            {
+                println!("{:?} {} at {},{}: {under:?}", e.name, e.kind, e.x, e.y);
+            }
+        }
+    }
+
+    /// Draws on whatever is at the given place, so it only runs by hand:
+    /// open Paint in front, set AGENT_DESK_DRAW to "left,top" of an empty
+    /// 500 x 350 pixel part of the canvas, and look at the result.
+    #[test]
+    #[ignore]
+    fn live_draw() {
+        let at = std::env::var("AGENT_DESK_DRAW").expect("left,top");
+        let (x, y) = at.split_once(',').unwrap();
+        let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+        let shapes = crate::draw::strokes(&serde_json::json!([
+            {"ellipse": [x + 100.0, y + 100.0, 80, 80]},
+            {"ellipse": [x + 70.0, y + 80.0, 8, 8]},
+            {"ellipse": [x + 130.0, y + 80.0, 8, 8]},
+            {"arc": [x + 100.0, y + 110.0, 40, 30, 0, 180]},
+            {"rect": [x + 200.0, y + 20.0, x + 300.0, y + 180.0]},
+            {"points": [[x + 320.0, y + 180.0], [x + 360.0, y + 20.0], [x + 400.0, y + 180.0]], "closed": true},
+            {"points": [[x + 20.0, y + 260.0], [x + 120.0, y + 220.0], [x + 220.0, y + 300.0], [x + 320.0, y + 220.0], [x + 420.0, y + 280.0]], "smooth": true}
+        ]))
+        .unwrap();
+        let shapes: Vec<Vec<(i32, i32)>> = shapes
+            .iter()
+            .map(|s| s.iter().map(|p| (p.0 as i32, p.1 as i32)).collect())
+            .collect();
+        let started = std::time::Instant::now();
+        draw(&shapes, || true).unwrap();
+        println!("drawn in {:?}", started.elapsed());
+    }
 
     fn raw(ct: i32, name: &str, l: i32, t: i32) -> (i32, String, String, [i32; 4]) {
         (ct, name.into(), String::new(), [l, t, l + 40, t + 20])
