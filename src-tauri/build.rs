@@ -37,6 +37,13 @@ fn main() {
             "phone_pair_cancel",
             "phone_unlink",
             "open_action_log",
+            "speaking",
+            "caption_view",
+            "caption_layout",
+            "caption_open",
+            "caption_typing",
+            "caption_reply",
+            "caption_stop",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -43,7 +43,8 @@ asking:
 | Push to talk | Hold Ctrl + Alt (or the user's shortcut, default Ctrl + Alt + Space) | Records while held. On release: transcribe locally, send with a screenshot, answer streams into the notch. No Enter key. |
 | Type | Tap Ctrl + Alt (held < 280 ms) | Notch takes focus with a text field. |
 | Work with me (live) | Ctrl + Alt + L or tray | Listens continuously to the microphone ("Me") and the computer's audio ("Them"), cuts speech at pauses, transcribes, and sends each batch with a screenshot at most every 15 s. The AI replies with a single "." when it has nothing useful; the UI shows nothing for those. |
-| Hands-free | Ctrl + Alt + H (`hands_free_shortcut`) or tray | Listens to the **microphone only** (never system audio), cuts at pauses, and sends each sentence (`handsfree::classify`: two words or more, fillers and Whisper inventions ignored) as an ordinary request, exactly like push to talk: actions, confirmations, loop guard and log all apply. Said while busy: queued and shown as "Next:". "Stop" halts; "stop listening" turns it off. Approvals are never by voice. The hold gesture does nothing while it is on (it would record twice). Never starts by itself; live mode and hands-free turn each other off. |
+| Hands-free | Ctrl + Alt + H (`hands_free_shortcut`) or tray | Listens to the **microphone only** (never system audio), cuts at pauses, and sends each sentence (`handsfree::classify`: two words or more, fillers and Whisper inventions ignored) as an ordinary request, exactly like push to talk: actions, confirmations, loop guard and log all apply. Said while busy: handed to the AI at work (`caption::say`). "Stop" halts; "stop listening" turns it off. Approvals are never by voice. The hold gesture does nothing while it is on (it would record twice). Never starts by itself; live mode and hands-free turn each other off. |
+| Reply mid-task | Reply in the caption, a tap or hold of Ctrl + Alt, or hands-free, while the AI works | The words go to the AI with the result of the step in progress; it answers in the caption and carries on. |
 | Insert | Ctrl + Alt + Enter (registered while visible) or Ctrl + Enter in the notch | Pastes the last answer into the app the user came from. |
 | Act | Any request in push to talk or type mode | The AI may call Agent Desk's actions. Each step shows in the notch; risky ones wait for Allow / Always allow / Don't (Enter / Esc). Never in live mode. |
 | Scheduled | A schedule's time comes (tray process checks every 20 s) | Starts a fresh conversation with the schedule's prompt, as if the user asked, and shows it in the notch. |
@@ -75,6 +76,8 @@ src-tauri/                  Rust (Tauri 2) – all system work
   src/actions.rs            Pure: the allowed actions, argument checks,
                             which ones need confirmation, tool definitions,
                             Start-menu and window matching
+  src/draw.rs               Pure: strokes for `draw` (points, line, rect,
+                            ellipse, arc, smooth curves) as cursor paths
   src/loops.rs              Pure: notices the AI repeating a step with the
                             same result, or a short cycle; refuses it, then
                             stops the request (`Guard`, `MAX_STEPS`)
@@ -114,6 +117,8 @@ src-tauri/                  Rust (Tauri 2) – all system work
                             detection (installer / Scoop / manual)
   cross/                    Linux → Windows cross-build script and MinGW shim
   src/pointer.rs            Agent Desk's own labelled pointer window
+  src/caption.rs            The caption beside the pointer ("caption" window),
+                            and what the user says in the middle of a task
   src/passthrough.rs        Click-through notch: switches the window between
                             click-through and normal as the cursor moves
                             over its controls; reports hover to the UI
@@ -126,7 +131,9 @@ ui/                         Plain HTML/CSS/JS – no framework, no build step
   style.css                 Notch design
   markdown.js               Small safe Markdown renderer (escapes first)
   glow.html                 Click-through screen-edge glow
+  caption.html, caption.js  The caption beside the pointer, with Reply/Stop
 tests/ui.test.mjs           Playwright test of the UI with a fake Tauri bridge
+tests/caption.test.mjs      The caption page at its real window size
 tests/remote.test.mjs       Phone page in a phone-sized browser against a
                             stand-in relay; crypto vectors (tests/fixtures)
 tests/remote-e2e.mjs        The real Rust side (ignored test) against the
@@ -203,7 +210,11 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   `--mcp-config <config>/mcp.json --allowedTools mcp__agentdesk`, and the
   system prompt gets `ACTIONS_PROMPT`. Never add `Bash`, `Read`, `WebFetch`
   or another server, and never give the AI a free-form shell.
-- The process key is `model|path|live|tools`; changing any of these starts a
+- **No user settings**: Claude runs with `--setting-sources ""`, so the
+  user's plugins and hooks are not loaded (measured: first words of a cold
+  start 13 s with them, 4 s without). `user_claude_settings` passes on `env`
+  and the sign-in keys only.
+- The process key is `model|path|live|tools|independent`; changing any of these starts a
   new process. Normal and live mode are separate conversations.
 - Answers that use tools stop with `stop_reason: tool_use` (`Parsed::Pause`)
   and continue; that is not "done". Text after a step starts a new
@@ -238,18 +249,21 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   screenshot; Agent Desk's own pointer glides there), `fill` (click a box,
   replace its text; new lines are Shift+Enter, and a fill with one asks), `scroll`, `point_at` (the
   pointer goes there and stays 20 s; nothing is pressed), `drag` (always
-  asks; the one action that holds the real cursor, ~0.35 s), `type_text`,
+  asks in careful mode; holds the real cursor ~0.35 s), `draw` (strokes in
+  screenshot pixels, every point must be on the window in the screenshot;
+  returns a new screenshot), `play_keys` (groups of held keys, at most 30 s,
+  no Win or Alt; let go on Stop or when the window in front changes), `type_text`,
   `press_keys` (one chord), `open_path`, `list_folder`, `read_file`
   (text, .docx, PDF as page images), `attach_file` (attach button → upload
   from this device → Open dialog, in one step), `copy_to_clipboard`,
   `read_clipboard`, `run_saved_command` (only commands the user saved in
   Settings, by name), `look_at_screen`, `wait` (≤ 10 s), `schedule_task`,
-  and `run_plan` (up to eight of the steps below in one call).
+  and `run_plan` (up to `PLAN_LIMIT`, 40, of the steps below in one call).
 - **Plans are the main speed lever.** A model round trip is 1–2 s and
   nothing else in a step comes close, so `run_plan` lets the AI batch steps
   it already knows: `PLAN_STEPS` (open, switch, look, wait) and, for the AI
   only, `PLAN_ACT_STEPS` (click, fill, type_text, press_keys, scroll,
-  point_at, copy_to_clipboard). Every step still goes through
+  point_at, copy_to_clipboard, drag, draw, play_keys, look_at_screen). Every step still goes through
   `checked_call`, so nothing is checked or asked less. Only the last step
   reads the screen (`describe`): reading between steps would renumber the
   elements later steps refer to. Instead `resolve_target` refuses a click
@@ -257,8 +271,9 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   and the plan stops there and reports the screen. Never weaken that check
   to make plans go further. Saved sequences take `PLAN_STEPS` only
   (`validate_plan(.., saved = true)`, `plan_can_be_saved`): element numbers
-  mean nothing later. Commands, drags, files and schedules never go in a
-  plan.
+  mean nothing later. Commands, files and schedules never go in a
+  plan. `resolve_soon` looks again for up to 0.75 s before refusing, because a
+  step may still be opening what the next one clicks.
 - **Clicks are judged by what is under the pointer**: the label is read
   (element name, or `ElementFromPoint` for x/y) before asking. Labels like
   Send, Post, Delete, Buy, Pay, Submit, Merge, Save (`uia::
@@ -279,7 +294,27 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   Automation and input like any other app. Adding an action means: parse and check it in
   `actions.rs`, classify it in `needs_confirmation`, carry it out in
   `tasks::execute`, and add tests.
-- **Confirmation policy** (`Action::needs_confirmation`): asks first for
+- **Two manners** (setting `independent`; `tasks::independent`). On for new
+  installs; a settings file without the field reads as **off**, so an update
+  never removes anybody's confirmations. Independent mode uses
+  `Action::asks_when_independent(&Facts)` only: it asks for flagged steps,
+  `is_irreversible_label` (pay, delete, discard, install, authorize...) on a
+  click or on the button Enter/Space would press, anything typed into a
+  console (`place_of`: this keeps "no free-form shell" true), Enter in a
+  launcher (Start, Run, Explorer), console apps, programs, Win+R, Win+X,
+  Shift+Delete, schedules once the screen was read, and, once local files or
+  the clipboard were read or a file attached, whatever sends (Send, Post,
+  Submit, Enter, a link that carries data). Nothing can be always-allowed
+  there. Phone tasks never use it. The prompt is `ACTIONS_PROMPT` plus
+  `INDEPENDENT_PROMPT` or `CAREFUL_PROMPT`, and the manner is part of
+  `claude_key`. The rules below are careful mode's.
+- **Where the keys go in independent mode**: `adopt_front` makes the window in
+  front the target only if the step brought it up (`may_adopt`: new since the
+  step began, or the page just opened), never the notch or a window the user
+  switched to; `prepare_keyboard` then refuses. The focus is put in the app
+  before `focused_name` decides whether to ask. `open_app`, `open_url`, `focus_window`, `type_text` and `press_keys`
+  hand back what the screen shows when they are the last step.
+- **Confirmation policy, careful mode** (`Action::needs_confirmation`): asks first for
   consequential clicks (above; the label of a parent button that
   `press_at` could press counts too, `uia::element_at`), opening a
   program or script, opening a console or system tool
@@ -301,7 +336,8 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   every `type_text`, `fill` and `copy_to_clipboard` asks too, with no
   "Always allow", so it cannot leave in a form either. A link with a query
   or fragment over 64 characters always asks; a link with a user name
-  before the host (`https://bank.com@evil.example`) is refused. In a scheduled turn every step asks. While a step
+  before the host (`https://bank.com@evil.example`) is refused. In a scheduled turn every step asks. (All of
+  this is careful mode; see above for independent.) While a step
   waits for the user, every other action is refused, and clicks on Agent
   Desk's own windows are refused (`refuse_own_window`).
 - **Always allow** (`can_always_allow`, `allow_key`) is per chord for keys,
@@ -360,6 +396,33 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   library.
 - Typing and keys never go into the notch: `prepare_keyboard` refocuses the
   window the user came from (or the last `focus_window` target).
+
+## The caption beside the pointer
+
+`caption.rs`, `ui/caption.html`. Setting `caption`, on by default.
+
+- **What it shows**: the words the AI writes along with a step (at most eight,
+  asked for in `ACTIONS_PROMPT`), else the step's own summary; at the end the
+  first line of the answer, for as long as it takes to read. Only while the AI
+  acts, or when the user wrote in it. Such passing words are replaced by the
+  next ones in the notch and on the phone too (`state.passing`), so they never
+  pile up in the answer. Approvals stay in the notch, where the exact text is.
+- **What the user says mid-task** (`say`) never starts a turn: that would
+  cancel the steps in progress. It is queued and appended to the result of the
+  current tool call as `[user <key>] …`; the key is random per run and named
+  only in the instructions, so a page cannot pose as the user, and a call that
+  contains it is refused. A plan stops at the next step and its remaining steps
+  are kept (`keep_rest`; `run_plan {"rest": true}`), refused if the screen was
+  read again since. With no step left it becomes the next request. It never
+  counts as the OK for a step; "stop" stops. Stop and New clear it.
+- **Keyboard**: the window is not focusable until Reply is pressed.
+  `step_in_hand` and `TYPING` keep a step and the user's typing apart: steps
+  wait while the box is open (20 s without a key closes it), and the box gets
+  the keyboard only when the step in progress is done.
+- **Mouse**: click-through except over its buttons, and wholly while Agent Desk
+  uses the real cursor (`Hands`). It holds still under the user's cursor.
+- Every "is this window ours" check uses `platform::is_own` (by process), so a
+  new window of ours is never typed into, clicked or adopted.
 
 ## On-device commands
 
@@ -528,7 +591,8 @@ edge, a soft screen-edge glow while listening.
 - **One shape.** The notch and the answer are the same element. Collapsed it
   is just the notch; when there is something to read it **morphs** (width
   and height animate) into the panel and shrinks back. Never add a second
-  floating box, modal or card. Settings also open inside the notch.
+  floating box, modal or card. Settings also open inside the notch. The one
+  exception, asked for by the user, is the caption beside the pointer (below).
 - **Minimal by default.** While working, show only state: Listening,
   Transcribing, Thinking, Answering, Working on it, Needs your OK, Done,
   Working with you, or an error.
@@ -598,8 +662,10 @@ edge, a soft screen-edge glow while listening.
   Flights, and the typing is then lost) and elements without those
   patterns use the real cursor, through
   `uia::at_point`, which puts it back within ~50 ms. Never glide the
-  real cursor (a `drag` is the exception: it cannot be done without it, so
-  it always asks). The glide takes 0.2–0.5 s (`pointer::path`; the Pointer
+  real cursor (`drag` and `draw` are the exceptions: they cannot be done
+  without it). `uia::draw` sends absolute `MOUSEEVENTF_MOVE_NOCOALESCE` moves:
+  with `SetCursorPos` Windows merges them and Paint draws only a line from the
+  first point to the last. The glide takes 0.2–0.5 s (`pointer::path`; the Pointer
   speed setting makes it about twice or a third of that) so the eye can
   follow it, and the pointer stays where it last worked until the answer
   ends (`working(false)` hides it). Scrolling aims at the window in front
@@ -717,6 +783,19 @@ Chrome (destination, both dates, Search): it worked, but took 96 steps and
 2.5 minutes with haiku because the date picker confused it. Not run: Esc twice (the hook ignores injected keys, so
 only a person can try it), the Pointer speed setting, voice.
 
+- Run by hand on 2026-12-30 (debug build, script hook, haiku, independent
+  mode): a coloured person in Paint in 93 s and three figures in 65 s, a
+  house with a sun and a tree in 36 s, a small
+  browser platformer won with `play_keys` in 38 s, Google Translate read aloud
+  in 12 s, a one-way Google Flights search in 20 s and 6 steps, all without a
+  question; Stop in the middle of a held key and of a stroke lets go at once;
+  Windows Terminal asked before opening and before typing. Not tried: a
+  full-screen or anti-cheat protected game, a signature or whiteboard page,
+  spoken replies with a real voice and hands-free on.
+- The caption, by hand on 2026-12-31 (script hook, haiku): a question in the
+  middle of a drawing, Reply pressed and typed into while it was typing (all 40
+  pieces landed, none in the wrong place), Stop (nothing typed after it). Not
+  tried: talking to it mid-task with a real voice, and from the phone.
 - `drag`, `point_at`, plans that click and type (`PLAN_ACT_STEPS`) and the
   Pointer speed setting have unit tests for parsing, confirmation and
   timing, but have not been run by hand against real apps. In particular

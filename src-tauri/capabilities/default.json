@@ -41,6 +41,7 @@
     "allow-phone-pair-answer",
     "allow-phone-pair-cancel",
     "allow-phone-unlink",
-    "allow-open-action-log"
+    "allow-open-action-log",
+    "allow-speaking"
   ]
 }

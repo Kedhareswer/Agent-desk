@@ -5,7 +5,9 @@ mod actions;
 mod actlog;
 mod audio;
 mod backend;
+mod caption;
 mod dock;
+mod draw;
 mod files;
 mod handsfree;
 mod hotkey;
@@ -182,7 +184,8 @@ struct App {
     local_data: AtomicBool,
     /// Steps of the current request, to notice the AI going in circles.
     loop_guard: Mutex<loops::Guard>,
-    /// The turn a schedule started; every step in it asks first.
+    /// The turn a schedule or a phone started; in careful mode, and always
+    /// for a phone, every step in it asks first.
     scheduled_turn: AtomicU64,
     /// Where typing and key presses go; 0 means "the window in front".
     target: Mutex<isize>,
@@ -431,9 +434,8 @@ fn capture_context(app: &AppHandle) -> Option<WakeInfo> {
     let win = overlay(app)?;
     let state = app.state::<App>();
     let include_screen = state.settings.lock().unwrap().include_screen;
-    let ours = own_hwnd(&win);
     let foreground = platform::foreground();
-    if foreground.hwnd == ours && ours != 0 {
+    if platform::is_own(foreground.hwnd) {
         return None;
     }
     if let Some(screen) = screen_under_cursor(app, &win) {
@@ -521,6 +523,11 @@ fn toggle_overlay(app: &AppHandle) {
     let Some(win) = overlay(app) else { return };
     let visible = win.is_visible().unwrap_or(false);
     let focused = win.is_focused().unwrap_or(false);
+    // In the middle of a task: say something about it.
+    if app.state::<App>().engine.is_busy() && caption::can_reply() {
+        caption::caption_open(app.clone());
+        return;
+    }
     if visible && focused {
         hide_overlay(app);
     } else {
@@ -545,8 +552,11 @@ pub fn working(app: &AppHandle, on: bool) {
     if on {
         glow_mode(app, Some("acting"));
     } else {
-        // A pointer left to show the user something stays a little longer.
-        pointer::release(app);
+        // The pointer stays while its last words are read, or while it was
+        // left to show the user something.
+        if !caption::finish(app) {
+            pointer::release(app);
+        }
         glow_mode(app, None);
     }
 }
@@ -610,6 +620,30 @@ fn send_question(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64
         }
     }
     send_tracked(app, prompt, prompt, with_screen, false)
+}
+
+/// Send a request that was not typed in the notch, and show it there.
+pub fn ask_now(app: &AppHandle, text: &str) {
+    let info = capture_context(app);
+    show_overlay(app, false, info);
+    match send_question(app, text, true) {
+        Ok(turn) => {
+            let _ = app.emit_to(
+                "main",
+                "asked",
+                Asked {
+                    turn,
+                    text: text.to_string(),
+                    quiet: false,
+                    scheduled: false,
+                },
+            );
+        }
+        Err(e) => {
+            dev_log(&format!("could not ask: {e}"));
+            phase(app, "error", e);
+        }
+    }
 }
 
 /// `request` is what the user asked; `sent` is what goes to the AI (the same,
@@ -763,9 +797,11 @@ fn send_raw(app: &AppHandle, prompt: &str, with_screen: bool) -> Result<u64, Str
         )
     };
     let front = platform::foreground().hwnd;
-    let ours = overlay(app).map(|w| own_hwnd(&w)).unwrap_or(0);
     *state.shot.lock().unwrap() = None;
-    let jpeg = if with_screen && s.include_screen && shot && (front == shot_window || front == ours)
+    let jpeg = if with_screen
+        && s.include_screen
+        && shot
+        && (front == shot_window || platform::is_own(front))
     {
         early
             .or_else(|| platform::capture_monitor(shot_window))
@@ -891,7 +927,13 @@ fn talk_start(app: &AppHandle) {
         (id, shown)
     };
     let (id, shown) = id;
-    let info = capture_context(app);
+    // In the middle of a task the words are about that task, and the window
+    // it works in must not be forgotten for whatever is in front now.
+    let info = if state.engine.is_busy() {
+        None
+    } else {
+        capture_context(app)
+    };
 
     // Only show "Listening" once it is clearly a hold and not a tap.
     let app = app.clone();
@@ -931,6 +973,10 @@ fn finish_talk(app: &AppHandle, talk: Talk, held_ms: u64) {
     }
     glow(app, false);
     phase(app, "transcribing", "");
+    let mid_task = state.engine.is_busy() && !is_live(app);
+    if mid_task && state.acting.load(Ordering::SeqCst) {
+        glow_mode(app, Some("acting"));
+    }
     let result = (|| -> Result<u64, String> {
         let samples = talk.recording.finish()?;
         if !audio::has_speech(&samples) {
@@ -960,6 +1006,12 @@ fn finish_talk(app: &AppHandle, talk: Talk, held_ms: u64) {
                     .into(),
             );
         }
+        // Said in the middle of a task: it goes to the AI that is at work.
+        if mid_task {
+            phase(app, "cancelled", "");
+            caption::say(app, &text);
+            return Ok(0);
+        }
         let turn = send_question(app, &text, true)?;
         let _ = app.emit_to(
             "main",
@@ -973,8 +1025,14 @@ fn finish_talk(app: &AppHandle, talk: Talk, held_ms: u64) {
         );
         Ok(turn)
     })();
-    if let Err(message) = result {
-        phase(app, "error", message);
+    match result {
+        // The task goes on; only the words were lost.
+        Err(message) if mid_task => {
+            phase(app, "cancelled", "");
+            let _ = app.emit_to("main", "notice", message);
+        }
+        Err(message) => phase(app, "error", message),
+        Ok(_) => {}
     }
 }
 
@@ -1188,8 +1246,13 @@ fn hands_free_start(app: &AppHandle) {
     let (input, spoken) = std::sync::mpsc::channel::<Spoken>();
     let tx = input.clone();
     let segmenter = Mutex::new(audio::Segmenter::default());
+    SPEAKING.store(false, Ordering::SeqCst);
     let listener = match audio::Listener::start(audio::Source::Microphone, move |chunk| {
         if let Ok(mut seg) = segmenter.lock() {
+            if SPEAKING.load(Ordering::SeqCst) {
+                *seg = audio::Segmenter::default();
+                return;
+            }
             for utterance in seg.push(chunk) {
                 let _ = tx.send(Spoken::Audio(utterance));
             }
@@ -1261,12 +1324,17 @@ fn hands_free_start(app: &AppHandle) {
                     }
                     handsfree::Heard::Ask(text) => {
                         let _ = app.emit_to("main", "hands-free-heard", &text);
-                        waiting.push(text);
+                        // The AI at work hears it now; it does not wait
+                        // for the end of the task.
+                        if state.engine.is_busy() {
+                            caption::say(&app, &text);
+                        } else {
+                            waiting.push(text);
+                        }
                     }
                 }
             }
-            // One request at a time: what is said during an answer goes
-            // together once it is done.
+            // One request at a time.
             if waiting.is_empty() || busy() {
                 if !waiting.is_empty() {
                     dev_log(&format!(
@@ -1312,8 +1380,7 @@ fn send_live(app: &AppHandle, lines: &[String], with_shot: bool) -> Result<u64, 
     let state = app.state::<App>();
     let s = state.settings.lock().unwrap().clone();
     let foreground = platform::foreground();
-    let ours = overlay(app).map(|w| own_hwnd(&w)).unwrap_or(0);
-    let jpeg = if with_shot && s.include_screen && (foreground.hwnd != ours || ours == 0) {
+    let jpeg = if with_shot && s.include_screen && !platform::is_own(foreground.hwnd) {
         platform::capture_monitor(foreground.hwnd)
             .and_then(|img| platform::to_jpeg(img, SHOT_MAX_EDGE))
     } else {
@@ -1350,13 +1417,16 @@ fn send_live(app: &AppHandle, lines: &[String], with_shot: bool) -> Result<u64, 
 fn apply_settings(app: &AppHandle, s: &Settings) -> Option<String> {
     let mut problem = None;
 
-    for label in ["main", "glow", "pointer", "ring"] {
+    for label in ["main", "glow", "pointer", "ring", "caption"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_content_protected(s.hide_from_capture);
         }
     }
     if let Some(item) = app.state::<App>().capture_item.lock().unwrap().as_ref() {
         let _ = item.set_checked(s.hide_from_capture);
+    }
+    if !s.caption {
+        caption::hide(app);
     }
 
     let shortcuts = app.global_shortcut();
@@ -1395,6 +1465,7 @@ fn apply_settings(app: &AppHandle, s: &Settings) -> Option<String> {
     app.state::<App>()
         .engine
         .set_accounts(&s.claude_config_dir, &s.codex_home);
+    app.state::<App>().engine.set_independent(s.independent);
 
     let auto = app.autolaunch();
     if auto.is_enabled().unwrap_or(false) != s.autostart {
@@ -1597,6 +1668,9 @@ fn stop(app: AppHandle) {
 /// `AGENT_DESK_SCRIPT=<file> npm run dev`, then append lines to the file:
 ///
 ///   ask <request>    as if typed into the notch
+///   type <request>   the same with the keyboard focus in the notch
+///   say <words>      as if said or written in the middle of a task
+///   reply            press Reply in the caption
 ///   allow | deny     answer the step that is waiting
 ///   stop | new       the Stop and New buttons
 ///   handsfree        turn hands-free on or off
@@ -1661,9 +1735,9 @@ fn watch_dev_script(app: AppHandle) {
                 let line = line.trim();
                 let state = app.state::<App>();
                 match line.split_once(' ').unwrap_or((line, "")) {
-                    ("ask", request) => {
+                    (how @ ("ask" | "type"), request) => {
                         let info = capture_context(&app);
-                        show_overlay(&app, false, info);
+                        show_overlay(&app, how == "type", info);
                         match send_question(&app, request, true) {
                             Ok(turn) => {
                                 let _ = app.emit_to(
@@ -1681,6 +1755,8 @@ fn watch_dev_script(app: AppHandle) {
                             Err(e) => log(format!("could not ask: {e}")),
                         }
                     }
+                    ("say", words) => caption::say(&app, words),
+                    ("reply", _) => caption::caption_open(app.clone()),
                     ("allow", _) => {
                         tasks::answer_waiting(&state, true);
                         log("allowed".into());
@@ -1746,10 +1822,12 @@ fn halt(app: &AppHandle) {
     let state = app.state::<App>();
     tasks::deny_all(&state);
     local::cancel(&state);
+    caption::forget();
     state.engine.stop();
     task_finished(app, u64::MAX);
     working(app, false);
     // Stop also takes away a pointer that was left to show something.
+    caption::hide(app);
     pointer::hide(app);
     phone::stopped_here(app);
 }
@@ -1816,6 +1894,8 @@ fn new_chat(app: AppHandle, state: State<App>) {
     local::cancel(&state);
     task_finished(&app, u64::MAX);
     state.verified_draft.lock().unwrap().take();
+    caption::forget();
+    caption::hide(&app);
     tasks::deny_all(&state);
     tasks::forget_conversation(&state);
     state.engine.new_chat();
@@ -1846,6 +1926,15 @@ fn focus(app: AppHandle) {
         let _ = win.set_focus();
         platform::force_foreground(own_hwnd(&win));
     }
+}
+
+/// Set while the notch reads an answer aloud, so hands-free does not take
+/// Agent Desk's own voice for a request.
+static SPEAKING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn speaking(on: bool) {
+    SPEAKING.store(on, Ordering::SeqCst);
 }
 
 /// Open the action log in the user's text editor.
@@ -1882,8 +1971,7 @@ fn insert_text(app: AppHandle, state: State<App>, text: String) -> Result<(), St
         return Err("The original destination changed. Your draft is available to copy.".into());
     }
     let front = platform::foreground().hwnd;
-    let ours = overlay(&app).map(|w| own_hwnd(&w)).unwrap_or(0);
-    if front != ours && front != target {
+    if !platform::is_own(front) && front != target {
         return Err("You switched windows. Your draft is still here.".into());
     }
     copy_text(text)?;
@@ -2080,7 +2168,7 @@ fn build_tray(app: &AppHandle, hide_from_capture: bool) -> tauri::Result<()> {
                     s.clone()
                 };
                 let _ = updated.save(&state.dir);
-                for label in ["main", "glow", "pointer", "ring"] {
+                for label in ["main", "glow", "pointer", "ring", "caption"] {
                     if let Some(win) = app.get_webview_window(label) {
                         let _ = win.set_content_protected(updated.hide_from_capture);
                     }
@@ -2220,7 +2308,14 @@ fn main() {
             phone::phone_pair_cancel,
             phone::phone_unlink,
             open_action_log,
-            passthrough::set_hit_regions
+            speaking,
+            passthrough::set_hit_regions,
+            caption::caption_view,
+            caption::caption_layout,
+            caption::caption_open,
+            caption::caption_typing,
+            caption::caption_reply,
+            caption::caption_stop
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -2229,6 +2324,7 @@ fn main() {
             let settings = Settings::load(&dir);
             recovery::install(&dir);
             passthrough::watch(handle.clone());
+            caption::install(&handle);
             // A request the app was still working on when it last closed.
             let leftover = recovery::load(&dir);
             recovery::clear(&dir);
@@ -2240,8 +2336,14 @@ fn main() {
             let emit: Arc<dyn Fn(AiEvent) + Send + Sync> = Arc::new(move |event| {
                 match event.kind {
                     "lost" => return answer_lost(&emitter, event),
+                    "delta" => caption::words(&emitter, event.turn, &event.text),
                     "done" | "error" => {
                         task_finished(&emitter, event.turn);
+                        if event.kind == "error" {
+                            caption::failed(&emitter, &event.text);
+                        } else {
+                            caption::finish(&emitter);
+                        }
                         working(&emitter, false);
                     }
                     _ => {}

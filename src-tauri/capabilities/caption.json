@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "caption",
+  "description": "The caption beside the pointer: its own few commands, nothing else",
+  "windows": [
+    "caption"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-caption-view",
+    "allow-caption-layout",
+    "allow-caption-open",
+    "allow-caption-typing",
+    "allow-caption-reply",
+    "allow-caption-stop"
+  ]
+}
