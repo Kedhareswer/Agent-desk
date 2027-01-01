@@ -102,6 +102,7 @@ ManifestVersion: ${schema}
 Publisher: ${ID.publisher}
 PublisherUrl: ${repo.replace(/\/[^/]+$/, "")}
 PublisherSupportUrl: ${repo}/issues
+PrivacyUrl: ${repo}/blob/HEAD/PRIVACY.md
 PackageName: ${ID.name}
 PackageUrl: ${repo}
 License: MIT

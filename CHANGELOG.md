@@ -10,6 +10,11 @@ the release workflow uses that section as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **A privacy policy** ([PRIVACY.md](PRIVACY.md)): everything Agent Desk keeps
+  on your computer and everything it sends, and to whom.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
