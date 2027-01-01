@@ -321,8 +321,9 @@ automatic updates. Settings open inside the notch, like everything else.
 ## Privacy
 
 - 🎙️ **Your voice never leaves your PC.** Speech is transcribed locally with
-  [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Only the text, the
-  window title and (if on) a screenshot go out, through your own CLI.
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp). The text, the
+  window title and program name, (if on) a screenshot and (if actions are
+  on) what a step reads go out, through your own CLI.
 - 🧰 **The AI only gets Agent Desk's tools.** Claude runs with its built-in
   tools, your MCP servers and its history off, in an empty folder. Codex runs
   read-only with its shell off. Actions go through a local server on
@@ -344,6 +345,8 @@ automatic updates. Settings open inside the notch, like everything else.
 - 📒 **You can see what it did.** Every step is written to a log on your
   PC (**Settings → Open log**). It never holds file, clipboard or screen
   contents, and is never sent anywhere.
+
+Everything that is stored or sent, in full: [PRIVACY.md](PRIVACY.md).
 
 Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
