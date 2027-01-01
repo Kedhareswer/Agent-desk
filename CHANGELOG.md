@@ -15,6 +15,12 @@ the release workflow uses that section as the GitHub Release notes.
 - **A privacy policy** ([PRIVACY.md](PRIVACY.md)): everything Agent Desk keeps
   on your computer and everything it sends, and to whom.
 
+### Fixed
+
+- With Codex, the screenshot sent with a request no longer stays on disk. It is
+  deleted when the request ends, and one left by an earlier version is deleted
+  at the next start.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

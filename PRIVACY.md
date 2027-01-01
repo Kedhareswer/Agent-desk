@@ -72,8 +72,9 @@ In `%APPDATA%\com.agentdesk.app`:
 - **Crash log**: what failed and where, not what you said.
 - **Phone link**: the relay addresses and linked phones. Each phone's key is
   encrypted for your Windows account.
-- **Codex only**: the last screenshot sent (`screen.jpg`), until the next one
-  replaces it or you delete it.
+- **Codex only**: the screenshot sent with a request, while Codex works on it.
+  Versions after 0.4.0 delete it when the request ends. Version 0.4.0 keeps
+  the last one (`screen.jpg`) until the next replaces it or you delete it.
 - **The speech model** and the instructions given to the AI.
 
 In `%LOCALAPPDATA%\com.agentdesk.app`: the last 40 questions and answers, and
