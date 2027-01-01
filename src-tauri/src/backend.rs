@@ -404,8 +404,41 @@ fn claude_key(model: &str, path: &str, live: bool, tools: bool, independent: boo
     format!("{model}|{path}|{live}|{tools}|{}", tools && independent)
 }
 
+/// A screenshot on disk for one Codex run, which takes pictures only as
+/// files. Deleted when dropped, however the run ends.
+struct ShotFile(PathBuf);
+
+impl ShotFile {
+    /// One file per turn: a stopped run that ends late must not delete the
+    /// picture of the request that followed it.
+    fn write(dir: &std::path::Path, turn: u64, jpeg: &[u8]) -> Result<Self, String> {
+        let shot = Self(dir.join(format!("screen-{turn}.jpg")));
+        std::fs::write(&shot.0, jpeg).map_err(|e| e.to_string())?;
+        Ok(shot)
+    }
+}
+
+impl Drop for ShotFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Delete screenshots a crash or quit left behind, and the `screen.jpg`
+/// that versions up to 0.4.0 kept.
+fn sweep_shots(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == "screen.jpg" || (name.starts_with("screen-") && name.ends_with(".jpg")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Engine {
     pub fn new(data_dir: PathBuf, emit: Emit) -> Self {
+        sweep_shots(&data_dir);
         Self {
             data_dir,
             accounts: Mutex::new((String::new(), String::new())),
@@ -435,8 +468,10 @@ impl Engine {
         self.tool_server.lock().ok()?.clone()
     }
 
-    /// Remove the file holding this run's server token (on quit).
+    /// Remove the file holding this run's server token, and any screenshot
+    /// still on disk (on quit).
     pub fn forget_tool_config(&self) {
+        sweep_shots(&self.data_dir);
         let _ = std::fs::remove_file(self.data_dir.join("mcp.json"));
     }
 
@@ -829,10 +864,12 @@ impl Engine {
         if !ask.codex_model.trim().is_empty() {
             cmd.args(["-m", ask.codex_model.trim()]);
         }
-        if let Some(jpeg) = &ask.jpeg {
-            let shot = self.data_dir.join("screen.jpg");
-            std::fs::write(&shot, jpeg).map_err(|e| e.to_string())?;
-            cmd.arg("-i").arg(&shot);
+        let shot = match &ask.jpeg {
+            Some(jpeg) => Some(ShotFile::write(&self.data_dir, turn, jpeg)?),
+            None => None,
+        };
+        if let Some(shot) = &shot {
+            cmd.arg("-i").arg(&shot.0);
         }
         cmd.arg("-")
             .stdin(Stdio::piped())
@@ -890,6 +927,9 @@ impl Engine {
                 .ok()
                 .and_then(|mut c| c.wait().ok())
                 .is_some_and(|s| s.success());
+            // Codex is done with the picture.
+            drop(shot);
+
             // Only report and record if this is still the current question
             // (the user may have pressed Stop or started a new chat).
             if current.load(Ordering::SeqCst) == turn {
@@ -1181,6 +1221,80 @@ mod tests {
     #[test]
     fn sign_in_problems_get_a_plain_hint() {
         assert!(explain("Invalid API key · Please run /login").starts_with("You are not signed in"));
+    }
+
+    fn shots(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("screen"))
+            .collect()
+    }
+
+    #[test]
+    fn screenshots_do_not_stay_on_disk() {
+        let dir = std::env::temp_dir().join(format!("agent-desk-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = ShotFile::write(&dir, 1, b"one").unwrap();
+        let new = ShotFile::write(&dir, 2, b"two").unwrap();
+        drop(old);
+        assert_eq!(shots(&dir), ["screen-2.jpg"], "only its own picture goes");
+        drop(new);
+        assert!(shots(&dir).is_empty());
+
+        // Left by a crash, and by version 0.4.0.
+        for name in ["screen-7.jpg", "screen.jpg", "settings.json"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let _engine = Engine::new(dir.clone(), Arc::new(|_| {}));
+        assert!(shots(&dir).is_empty());
+        assert!(dir.join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A whole Codex run with a stand-in CLI that copies the picture it is
+    /// given: it was there for Codex, and is gone once the run has ended.
+    #[cfg(windows)]
+    #[test]
+    fn a_codex_run_deletes_its_screenshot() {
+        let dir = std::env::temp_dir().join(format!("agent-desk-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join("codex.cmd");
+        std::fs::write(
+            &cli,
+            "@copy /b /y \"%~dp0screen-*.jpg\" \"%~dp0seen.bin\" >nul\r\n",
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let engine = Engine::new(
+            dir.clone(),
+            Arc::new(move |e: AiEvent| {
+                let _ = tx.lock().unwrap().send(e);
+            }),
+        );
+        engine
+            .ask(Ask {
+                prompt: "hello".into(),
+                jpeg: Some(b"picture".to_vec()),
+                provider: "codex".into(),
+                claude_model: String::new(),
+                claude_path: String::new(),
+                codex_model: String::new(),
+                codex_path: cli.display().to_string(),
+                live: false,
+                tools: false,
+            })
+            .unwrap();
+        // The stand-in says nothing, so the run ends in "no answer".
+        let end = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("timed out");
+        assert_eq!(end.kind, "error");
+        assert_eq!(std::fs::read(dir.join("seen.bin")).unwrap(), b"picture");
+        assert!(shots(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// End-to-end check against the real Claude CLI. Needs a signed-in

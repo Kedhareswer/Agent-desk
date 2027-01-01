@@ -233,6 +233,9 @@ bucket/agent-desk.json      Scoop manifest, written by the release workflow
   (`--ignore-user-config --ignore-rules --disable apps --disable plugins`),
   so none of the user's MCP servers, apps, plugins or rules are loaded. Same
   actions, same checks and confirmations for both providers.
+- Codex takes a screenshot only as a file: `ShotFile` writes `screen-<turn>.jpg`
+  and deletes it when the run ends; `sweep_shots` clears leftovers at start and
+  on quit. Never leave a screenshot on disk (PRIVACY.md says so).
 - The Claude process is started when the notch appears (`prewarm`), while
   the user is still speaking, and again after New. Never remove that: it is
   most of the "first words in 1 to 3 seconds". The screenshot is also taken
